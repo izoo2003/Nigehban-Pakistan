@@ -1,0 +1,278 @@
+"""Tests for loading the pipeline YAML."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from traffic.config import ConfigError, load_config
+
+
+def _base() -> dict[str, Any]:
+    return {
+        "video": {
+            "path": "data/clip.mp4",
+            "stride": 2,
+            "resize_width": 960,
+            "max_frames": None,
+        },
+        "detection": {
+            "weights": "models/yolo26n.pt",
+            "classes": ["car", "motorcycle", "bus", "truck"],
+            "confidence": 0.25,
+            "imgsz": 640,
+            "device": "cpu",
+        },
+        "tracking": {
+            "activation_confidence": 0.5,
+            "high_confidence": 0.4,
+            "match_iou": 0.1,
+            "min_consecutive_frames": 2,
+            "lost_track_seconds": 1.0,
+            "short_track_seconds": 1.0,
+        },
+        "debug": {
+            "detections_dir": "outputs/detections",
+            "sample_frames": 10,
+            "tracking_video": "outputs/tracking/tracked.mp4",
+            "tracking_max_seconds": 120,
+        },
+        "counting": {
+            "line": {"start": [0.55, 0.38], "end": [0.45, 0.88]},
+            "directions": {"positive": "leftward", "negative": "rightward"},
+            "max_seconds": 60,
+            "output_video": "outputs/counting/counted.mp4",
+        },
+        "benchmark": {
+            "models": ["models/yolo26n.pt", "models/yolo26n_openvino_model"],
+            "frames": 200,
+            "warmup": 10,
+            "match_iou": 0.5,
+        },
+    }
+
+
+def _write(tmp_path: Path, data: dict[str, Any]) -> Path:
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def test_valid_config_loads(tmp_path: Path) -> None:
+    config = load_config(_write(tmp_path, _base()))
+    assert config.video.path == Path("data/clip.mp4")
+    assert config.video.stride == 2
+    assert config.video.resize_width == 960
+    assert config.video.max_frames is None
+    assert config.detection.weights == Path("models/yolo26n.pt")
+    assert config.detection.classes == ("car", "motorcycle", "bus", "truck")
+    assert config.detection.confidence == 0.25
+    assert config.detection.imgsz == 640
+    assert config.detection.device == "cpu"
+    assert config.debug.detections_dir == Path("outputs/detections")
+    assert config.debug.sample_frames == 10
+    assert config.benchmark.models == (
+        Path("models/yolo26n.pt"),
+        Path("models/yolo26n_openvino_model"),
+    )
+    assert config.benchmark.frames == 200
+    assert config.benchmark.warmup == 10
+    assert config.benchmark.match_iou == 0.5
+    assert config.tracking.activation_confidence == 0.5
+    assert config.tracking.high_confidence == 0.4
+    assert config.tracking.match_iou == 0.1
+    assert config.tracking.min_consecutive_frames == 2
+    assert config.tracking.lost_track_seconds == 1.0
+    assert config.tracking.short_track_seconds == 1.0
+    assert config.debug.tracking_video == Path("outputs/tracking/tracked.mp4")
+    assert config.debug.tracking_max_seconds == 120.0
+    assert config.counting.line.start == (0.55, 0.38)
+    assert config.counting.line.end == (0.45, 0.88)
+    assert config.counting.positive_direction == "leftward"
+    assert config.counting.negative_direction == "rightward"
+    assert config.counting.max_seconds == 60.0
+    assert config.counting.output_video == Path("outputs/counting/counted.mp4")
+
+
+def test_tracking_max_seconds_can_be_null(tmp_path: Path) -> None:
+    data = _base()
+    data["debug"]["tracking_max_seconds"] = None
+    assert load_config(_write(tmp_path, data)).debug.tracking_max_seconds is None
+
+
+@pytest.mark.parametrize("seconds", [0, -1, "long", True])
+def test_invalid_tracking_max_seconds_is_rejected(tmp_path: Path, seconds: Any) -> None:
+    data = _base()
+    data["debug"]["tracking_max_seconds"] = seconds
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("activation_confidence", 0),
+        ("activation_confidence", 1),
+        ("high_confidence", 1.2),
+        ("match_iou", -0.1),
+        ("match_iou", "loose"),
+        ("min_consecutive_frames", 0),
+        ("lost_track_seconds", 0),
+        ("lost_track_seconds", True),
+        ("short_track_seconds", -2),
+    ],
+)
+def test_invalid_tracking_values_are_rejected(tmp_path: Path, key: str, value: Any) -> None:
+    data = _base()
+    data["tracking"][key] = value
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_high_confidence_below_detection_confidence_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["tracking"]["high_confidence"] = 0.2
+    data["tracking"]["activation_confidence"] = 0.2
+    with pytest.raises(ConfigError, match="detection.confidence"):
+        load_config(_write(tmp_path, data))
+
+
+def test_activation_below_high_confidence_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["tracking"]["activation_confidence"] = 0.3
+    with pytest.raises(ConfigError, match="no effect"):
+        load_config(_write(tmp_path, data))
+
+
+def test_optional_video_values_default(tmp_path: Path) -> None:
+    data = _base()
+    data["video"] = {"path": "data/clip.mp4"}
+    config = load_config(_write(tmp_path, data))
+    assert config.video.stride == 1
+    assert config.video.resize_width is None
+
+
+@pytest.mark.parametrize("stride", [0, -1, 1.5, True])
+def test_invalid_stride_is_rejected(tmp_path: Path, stride: Any) -> None:
+    data = _base()
+    data["video"]["stride"] = stride
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_invalid_resize_width_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["video"]["resize_width"] = 0
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("confidence", [0, 1, 1.5, -0.1, "high", True])
+def test_invalid_confidence_is_rejected(tmp_path: Path, confidence: Any) -> None:
+    data = _base()
+    data["detection"]["confidence"] = confidence
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("classes", [[], "car", [""], [1, 2]])
+def test_invalid_classes_are_rejected(tmp_path: Path, classes: Any) -> None:
+    data = _base()
+    data["detection"]["classes"] = classes
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_invalid_imgsz_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["detection"]["imgsz"] = 0
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_invalid_sample_frames_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["debug"]["sample_frames"] = 0
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("frames", [0, -5, 2.5, True])
+def test_invalid_benchmark_frames_is_rejected(tmp_path: Path, frames: Any) -> None:
+    data = _base()
+    data["benchmark"]["frames"] = frames
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("match_iou", [0, -0.1, 1.01, "half", True])
+def test_invalid_match_iou_is_rejected(tmp_path: Path, match_iou: Any) -> None:
+    data = _base()
+    data["benchmark"]["match_iou"] = match_iou
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("models", [[], ["models/yolo26n.pt"], "models/yolo26n.pt", ["a", ""]])
+def test_invalid_benchmark_models_are_rejected(tmp_path: Path, models: Any) -> None:
+    data = _base()
+    data["benchmark"]["models"] = models
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_counting_max_seconds_can_be_null(tmp_path: Path) -> None:
+    data = _base()
+    data["counting"]["max_seconds"] = None
+    assert load_config(_write(tmp_path, data)).counting.max_seconds is None
+
+
+@pytest.mark.parametrize("key", ["start", "end"])
+@pytest.mark.parametrize("point", [[-0.01, 0.5], [0.5, 1.01], [1.5, 0.0], [0.2, -0.2]])
+def test_line_point_outside_unit_interval_is_rejected(
+    tmp_path: Path, key: str, point: list[float]
+) -> None:
+    data = _base()
+    data["counting"]["line"][key] = point
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_line_on_the_frame_edge_is_accepted(tmp_path: Path) -> None:
+    data = _base()
+    data["counting"]["line"] = {"start": [0, 0], "end": [1, 1]}
+    line = load_config(_write(tmp_path, data)).counting.line
+    assert line.start == (0.0, 0.0)
+    assert line.end == (1.0, 1.0)
+
+
+def test_zero_length_counting_line_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["counting"]["line"]["end"] = data["counting"]["line"]["start"]
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    "section", ["video", "detection", "tracking", "counting", "debug", "benchmark"]
+)
+def test_missing_section_is_rejected(tmp_path: Path, section: str) -> None:
+    data = _base()
+    del data[section]
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_missing_config_file_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        load_config(tmp_path / "absent.yaml")
+
+
+def test_repo_config_loads() -> None:
+    config = load_config(Path(__file__).resolve().parents[1] / "configs" / "pipeline.yaml")
+    assert config.detection.classes == ("car", "motorcycle", "bus", "truck")
+    assert config.counting.positive_direction == "leftward"
+    assert config.counting.negative_direction == "rightward"

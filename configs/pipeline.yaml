@@ -1,0 +1,69 @@
+video:
+  path: data/traffic stable.mp4
+  # Keep 1 frame, then skip (stride - 1). 1 keeps every frame.
+  stride: 2
+  # Output width in pixels; height follows the aspect ratio. null keeps the source size.
+  resize_width: 960
+  # Stop after this many kept frames. null reads the whole clip.
+  max_frames: null
+
+detection:
+  weights: models/yolo26n.pt
+  # Names must match the model's own labels (COCO for the pretrained model).
+  classes: [car, motorcycle, bus, truck]
+  # Detections below this confidence are discarded.
+  confidence: 0.25
+  # Model input size; frames are letterboxed to this before inference.
+  imgsz: 640
+  device: cpu
+
+tracking:
+  # Boxes at or above this are matched to tracks first; boxes between
+  # detection.confidence and this only extend existing tracks (ByteTrack's second pass).
+  high_confidence: 0.4
+  # Unmatched first-pass boxes at or above this start new tracks. Must be
+  # >= high_confidence: only first-pass boxes can start a track.
+  activation_confidence: 0.4
+  # Minimum IoU between a predicted track box and a detection to link them.
+  match_iou: 0.1
+  # A track must be seen on this many consecutive processed frames before it gets an ID.
+  min_consecutive_frames: 2
+  # Keep a lost track alive this long before dropping its ID.
+  lost_track_seconds: 2.0
+  # Tracks shorter than this are reported as likely fragments (broken IDs).
+  short_track_seconds: 1.0
+
+debug:
+  detections_dir: outputs/detections
+  sample_frames: 10
+  tracking_video: outputs/tracking/tracked.mp4
+  # Seconds of video to process for the tracking video, from the start. null runs
+  # the whole clip. Seconds (not frames) so runs at different strides cover the same span.
+  tracking_max_seconds: 120
+
+counting:
+  # Fractions of the frame, so a resize does not move the line. start is the far
+  # side of the road, end is the near side, across the open asphalt between the
+  # pole and the tree. The positive side is left of this directed line.
+  line:
+    start: [0.55, 0.38]
+    end: [0.45, 0.88]
+  # Names for the two ways across the line. positive: from the right side to the
+  # left (leftward). negative: from the left side to the right (rightward).
+  directions:
+    positive: leftward
+    negative: rightward
+  # Seconds of video to count, from the start. null runs the whole clip.
+  max_seconds: 60
+  output_video: outputs/counting/counted.mp4
+
+benchmark:
+  # Each entry is loaded with the detection settings above. A *_openvino_model
+  # folder runs on OpenVINO; a .pt file runs on PyTorch. The first is the reference.
+  models: [models/yolo26n.pt, models/yolo26n_openvino_model]
+  # Timed frames per model.
+  frames: 200
+  # Untimed first calls per model (model load, graph compile, caches).
+  warmup: 10
+  # Two boxes of the same class count as the same detection at or above this IoU.
+  match_iou: 0.5

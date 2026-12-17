@@ -1,0 +1,11 @@
+numpy==2.5.5
+opencv-python==5.1.0.95
+openvino==2026.5.1
+pyyaml==6.0.5
+supervision==0.34.0
+torch==2.14.1
+torchvision==0.29.1
+trackers==2.7.1
+ultralytics==8.4.244
+pytest==9.2.0
+ruff==0.17.7

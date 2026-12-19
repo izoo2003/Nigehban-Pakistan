@@ -122,7 +122,13 @@ def main() -> None:
         detection.device,
     )
     tracker = VehicleTracker(config.tracking, processed_fps)
-    counter = LineCounter(start, end, counting.positive_direction, counting.negative_direction)
+    counter = LineCounter(
+        start,
+        end,
+        counting.positive_direction,
+        counting.negative_direction,
+        counting.recount_cooldown_seconds,
+    )
 
     writer: cv2.VideoWriter | None = None
     processed = 0

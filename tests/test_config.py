@@ -43,6 +43,7 @@ def _base() -> dict[str, Any]:
         "counting": {
             "line": {"start": [0.55, 0.38], "end": [0.45, 0.88]},
             "directions": {"positive": "leftward", "negative": "rightward"},
+            "recount_cooldown_seconds": 1.0,
             "max_seconds": 60,
             "output_video": "outputs/counting/counted.mp4",
         },
@@ -93,6 +94,7 @@ def test_valid_config_loads(tmp_path: Path) -> None:
     assert config.counting.line.end == (0.45, 0.88)
     assert config.counting.positive_direction == "leftward"
     assert config.counting.negative_direction == "rightward"
+    assert config.counting.recount_cooldown_seconds == 1.0
     assert config.counting.max_seconds == 60.0
     assert config.counting.output_video == Path("outputs/counting/counted.mp4")
 
@@ -230,6 +232,23 @@ def test_counting_max_seconds_can_be_null(tmp_path: Path) -> None:
     assert load_config(_write(tmp_path, data)).counting.max_seconds is None
 
 
+def test_recount_cooldown_defaults_to_zero_and_accepts_zero(tmp_path: Path) -> None:
+    data = _base()
+    del data["counting"]["recount_cooldown_seconds"]
+    assert load_config(_write(tmp_path, data)).counting.recount_cooldown_seconds == 0.0
+
+    data["counting"]["recount_cooldown_seconds"] = 0
+    assert load_config(_write(tmp_path, data)).counting.recount_cooldown_seconds == 0.0
+
+
+@pytest.mark.parametrize("cooldown", [-0.1, -1, "fast", True])
+def test_invalid_recount_cooldown_is_rejected(tmp_path: Path, cooldown: Any) -> None:
+    data = _base()
+    data["counting"]["recount_cooldown_seconds"] = cooldown
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
 @pytest.mark.parametrize("key", ["start", "end"])
 @pytest.mark.parametrize("point", [[-0.01, 0.5], [0.5, 1.01], [1.5, 0.0], [0.2, -0.2]])
 def test_line_point_outside_unit_interval_is_rejected(
@@ -276,3 +295,4 @@ def test_repo_config_loads() -> None:
     assert config.detection.classes == ("car", "motorcycle", "bus", "truck")
     assert config.counting.positive_direction == "leftward"
     assert config.counting.negative_direction == "rightward"
+    assert config.counting.recount_cooldown_seconds == 1.0

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 
 from traffic.analytics.counter import LineCounter
@@ -58,6 +59,34 @@ def test_crossing_back_counts_the_other_direction_once() -> None:
     wobble = counter.update([_track(1, -30.0)], 3.0)
     assert wobble == []
     assert counter.totals() == {("car", "leftward"): 1, ("car", "rightward"): 1}
+
+
+def test_quick_reversal_within_cooldown_is_ignored() -> None:
+    counter = LineCounter(START, END, "leftward", "rightward", recount_cooldown_seconds=1.0)
+    counter.update([_track(1, -30.0)], 0.0)
+    first = counter.update([_track(1, 30.0)], 1.0)
+    assert [item.direction for item in first] == ["rightward"]
+    rebound = counter.update([_track(1, -30.0)], 1.4)
+    assert rebound == []
+    assert counter.totals() == {("car", "rightward"): 1}
+
+
+def test_return_crossing_at_or_after_cooldown_counts_once() -> None:
+    counter = LineCounter(START, END, "leftward", "rightward", recount_cooldown_seconds=1.0)
+    counter.update([_track(1, -30.0)], 0.0)
+    counter.update([_track(1, 30.0)], 1.0)
+    # Ignored jitter inside cooldown does not consume the other direction.
+    assert counter.update([_track(1, -30.0)], 1.3) == []
+    assert counter.update([_track(1, 30.0)], 1.6) == []
+    # Genuine return at t = 2.0 (dt = 1.0 s) still counts once.
+    returned = counter.update([_track(1, -30.0)], 2.0)
+    assert [item.direction for item in returned] == ["leftward"]
+    assert counter.totals() == {("car", "rightward"): 1, ("car", "leftward"): 1}
+
+
+def test_negative_cooldown_is_rejected() -> None:
+    with pytest.raises(ValueError, match="recount_cooldown_seconds"):
+        LineCounter(START, END, "leftward", "rightward", recount_cooldown_seconds=-0.1)
 
 
 def test_class_total_uses_the_majority_label() -> None:

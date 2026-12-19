@@ -69,6 +69,7 @@ class CountingConfig:
     line: LineConfig
     positive_direction: str
     negative_direction: str
+    recount_cooldown_seconds: float
     max_seconds: float | None
     output_video: Path
 
@@ -208,6 +209,9 @@ def _parse_counting(counting: dict[str, Any]) -> CountingConfig:
         line=LineConfig(start, end),
         positive_direction=positive,
         negative_direction=negative,
+        recount_cooldown_seconds=_non_negative_float(
+            counting, "counting", "recount_cooldown_seconds", 0.0
+        ),
         max_seconds=(
             None
             if max_seconds is None
@@ -303,6 +307,15 @@ def _positive_float(
     value = section.get(key, default)
     if not _is_number(value) or value <= 0:
         raise ConfigError(f"{name}.{key} must be a number > 0, got {value!r}")
+    return float(value)
+
+
+def _non_negative_float(
+    section: dict[str, Any], name: str, key: str, default: float
+) -> float:
+    value = section.get(key, default)
+    if not _is_number(value) or value < 0:
+        raise ConfigError(f"{name}.{key} must be a number >= 0, got {value!r}")
     return float(value)
 
 

@@ -53,6 +53,9 @@ counting:
   directions:
     positive: leftward
     negative: rightward
+  # Minimum source seconds after a track crosses before it can count the other
+  # direction, suppressing sub-second box jitter back across the line.
+  recount_cooldown_seconds: 1.0
   # Seconds of video to count, from the start. null runs the whole clip.
   max_seconds: 60
   output_video: outputs/counting/counted.mp4

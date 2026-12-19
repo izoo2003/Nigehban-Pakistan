@@ -33,6 +33,7 @@ class _Memory:
     anchor: Point
     classes: Counter[str]
     counted: set[str] = field(default_factory=set)
+    last_crossing_s: float | None = None
 
 
 class LineCounter:
@@ -40,8 +41,8 @@ class LineCounter:
 
     The class on a crossing is the label that track has had most often, so one
     bad frame does not split a car into a truck. Each ID is counted once per
-    direction: crossing back counts the other way, and wobbling does not add
-    another count of a way already recorded.
+    direction: crossing back after `recount_cooldown_seconds` counts the other
+    way, while sub-second box jitter across the line does not add another count.
     """
 
     def __init__(
@@ -50,13 +51,19 @@ class LineCounter:
         end: Point,
         positive_direction: str,
         negative_direction: str,
+        recount_cooldown_seconds: float = 0.0,
     ) -> None:
         if start == end:
             raise ValueError("counting line needs two different points")
+        if recount_cooldown_seconds < 0:
+            raise ValueError(
+                f"recount_cooldown_seconds must be >= 0, got {recount_cooldown_seconds!r}"
+            )
         self._start = start
         self._end = end
         self._positive = positive_direction
         self._negative = negative_direction
+        self._recount_cooldown_seconds = float(recount_cooldown_seconds)
         self._memory: dict[int, _Memory] = {}
         self.crossings: list[Crossing] = []
 
@@ -78,7 +85,13 @@ class LineCounter:
             direction = self._direction(previous, point)
             if direction is None or direction in memory.counted:
                 continue
+            if (
+                memory.last_crossing_s is not None
+                and timestamp_s - memory.last_crossing_s < self._recount_cooldown_seconds
+            ):
+                continue
             memory.counted.add(direction)
+            memory.last_crossing_s = timestamp_s
             crossing = Crossing(
                 track_id=track.track_id,
                 class_name=memory.classes.most_common(1)[0][0],

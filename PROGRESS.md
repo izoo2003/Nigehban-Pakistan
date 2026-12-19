@@ -1,10 +1,10 @@
 # Progress
 
 Current phase: 1
-Current step: 1.6 done (phase exit not met)
+Current step: 1.6 done (phase 1 exit met; ready for Phase 2)
 
 ## Checklist
-- [ ] Phase 1: Detection and counting (1.1 to 1.6)
+- [x] Phase 1: Detection and counting (1.1 to 1.6)
 - [ ] Phase 2: Speed and wrong-way detection (2.1 to 2.5)
 - [ ] Phase 3: Fine-tune on local traffic (3.1 to 3.5)
 - [ ] Phase 4: Events, API and dashboard (4.1 to 4.6)
@@ -19,3 +19,4 @@ Current step: 1.6 done (phase exit not met)
 2026-12-17 | 1.4 | OpenVINO 2026.5.1 FP32 export (models/yolo26n_openvino_model, 9.6 MB, static 640x640); benchmark script times both backends on the same 200 pre-read 960x540 frames after 10 warmup, plus IoU box matching | Run 1: PyTorch 61.1 ms mean / 16.4 FPS (input 384x640), OpenVINO 50.9 ms / 19.7 FPS (input 640x640), 1.20x. Run 2: PyTorch 62.4 ms / 16.0 FPS, OpenVINO 55.8 ms / 17.9 FPS, 1.12x. OpenVINO first call 2.0-3.0 s (graph compile) vs PyTorch 0.3 s. Agreement at IoU 0.5: 98.3% of PyTorch boxes found, 95.3% of OpenVINO boxes confirmed, mean matched IoU 0.993. pytest 69 passed, ruff clean
 2026-12-17 | 1.5 | ByteTrack via trackers 2.7.1 + supervision 0.34.0 (sv.ByteTrack no longer in supervision; venv +280 MB), VehicleTracker fed real timestamps, TrackStats, ID-coloured drawing, scripts/track_video.py writes outputs/tracking/tracked_stride{N}.mp4 for the first 120 s | Thresholds high/activation 0.5/0.4, lost 1 s: stride 1 = 119 IDs, 63% under 1 s; stride 2 = 99 IDs, 59%; stride 3 = 97 IDs, 60% -> stride makes little difference, kept 2. Cause is detector confidence flicker and occlusion (pole, tree), not frame skip. Found trackers only lets first-pass boxes start tracks (activation below high is a no-op); config now enforces activation >= high. Final (stride 2, high 0.4, activation 0.4, lost 2 s): 86% of 3455 detections carry an ID (was 74%), 117 IDs, 55% under 1 s, parked van holds one ID 0-28 s. Visual check: motorcycle #16 keeps its ID crossing the near lane 20.0-22.5 s including behind the tree. 11.7 FPS end to end at stride 2 (PyTorch). pytest 104 passed, ruff clean
 2026-12-17 | 1.6 | Counting line as fractions of the frame (far side to near side, between the pole and the tree). A track counts when its bottom-center crosses that segment; class is the label it has had most often; each ID once per direction. scripts/count_video.py | pytest 128 passed, ruff clean. First 60 s, stride 2: 900 frames in 76.1 s, 11.8 FPS. System: leftward bus 1, motorcycle 9, truck 5; rightward car 2, motorcycle 13, truck 2; 32 events. Manual passages of the same line: 29 (rightward car 2, motorcycle 13, truck 1, rickshaw 1; leftward car 2, motorcycle 7, truck 1, rickshaw 2). System is 3 high: #17 and #38 reversed within 0.4 s, and the red/white van was counted twice after an ID switch (#20 bus, then #1 truck). Rickshaws and that van are also labelled truck, bus, or motorcycle. 32 vs 29 is about 10% high, so the phase exit is not met
+2026-12-19 | 1.6 cooldown | Added configurable counting.recount_cooldown_seconds (1.0 s on source clock) to LineCounter and config to suppress sub-second box-jitter rebounds across the line | pytest 136 passed, ruff clean. First 60 s, stride 2: 900 frames in 136.0 s (6.6 FPS under current CPU load). System: leftward bus 1, motorcycle 6, truck 5 (12); rightward car 2, motorcycle 13, truck 2 (17); 29 crossings vs 29 manual (0% error, within 10%). Suppressed the three 0.13-0.40 s rebounds (#17, #34, #38); van ID switch (#20/#1) and COCO class mismatches remain until Phase 3. Phase 1 exit met

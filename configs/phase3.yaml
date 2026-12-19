@@ -1,0 +1,50 @@
+# Phase 3 configuration: local fine-tuning and baseline evaluation.
+# Kept separate from configs/pipeline.yaml until Step 3.5 deploys the fine-tuned model.
+
+# Canonical 6-class taxonomy (IDs 0..5). Every label file and report uses this exact order.
+classes:
+  - car
+  - motorcycle
+  - bus
+  - truck
+  - rickshaw
+  - qingqi
+
+extraction:
+  # Extracted frames and manifest.csv are written under <output_dir>/<split>/.
+  output_dir: data/phase3
+  # Resize width for extracted frames; matches pipeline.yaml (null keeps source resolution).
+  resize_width: 960
+  # Default sampling interval in source seconds when a video entry does not override it.
+  default_interval_seconds: 15.0
+  # Register each local video once with its lighting tag (day/night) and split (test/train/val).
+  # IMPORTANT: Keep test videos strictly disjoint from train/val videos to prevent data leakage.
+  videos:
+    - video_id: traffic_stable_day
+      path: data/traffic stable.mp4
+      split: test_set
+      lighting: day
+      interval_seconds: 20.0
+      max_frames: 50
+    # Add your additional local day and night clips below, for example:
+    # - video_id: lahore_night_01
+    #   path: data/phase3/raw_videos/lahore_night_01.mp4
+    #   split: test_set
+    #   lighting: night
+    #   interval_seconds: 15.0
+    #   max_frames: 50
+
+baseline:
+  weights: models/yolo26n.pt
+  imgsz: 640
+  device: cpu
+  # Low confidence threshold for true precision-recall curves (mAP evaluation).
+  eval_confidence: 0.001
+  # Operating-point confidence for precision, recall, and confusion matrix.
+  operating_confidence: 0.25
+  iou_threshold: 0.50
+  images_dir: data/phase3/test_set/images
+  labels_dir: data/phase3/test_set/labels
+  manifest_csv: data/phase3/test_set/manifest.csv
+  report_json: outputs/phase3/baseline_report.json
+  report_md: outputs/phase3/baseline_report.md

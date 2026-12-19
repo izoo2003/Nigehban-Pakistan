@@ -1,0 +1,45 @@
+# Visually labelled wrong-way incidents in the first 60 seconds of
+# data/traffic stable.mp4 (left-hand traffic: far_lane rightward, near_lane leftward).
+eval_seconds: 60.0
+match_tolerance_s: 1.5
+
+incidents:
+  - label: "blue-shirt riders rightward in near lane"
+    lane: near_lane
+    start_s: 0.1
+    end_s: 0.8
+
+  - label: "red motorcycle cutting rightward in near lane"
+    lane: near_lane
+    start_s: 9.2
+    end_s: 10.6
+
+  - label: "red motorcycle overtaking rightward south of centerline"
+    lane: near_lane
+    start_s: 15.3
+    end_s: 17.9
+
+  - label: "black-shirt rider rightward across near lane"
+    lane: near_lane
+    start_s: 19.7
+    end_s: 22.6
+
+  - label: "family motorcycle turning rightward into near lane"
+    lane: near_lane
+    start_s: 21.5
+    end_s: 23.2
+
+  - label: "beige-jacket rider leftward north of centerline"
+    lane: far_lane
+    start_s: 42.8
+    end_s: 44.2
+
+  - label: "family motorcycle rightward south of centerline"
+    lane: near_lane
+    start_s: 48.6
+    end_s: 49.6
+
+  - label: "rider turning rightward diagonally across near lane"
+    lane: near_lane
+    start_s: 51.5
+    end_s: 54.5

@@ -1,15 +1,16 @@
 # Nigehban Pakistan
 
-Traffic analytics on a local video: detect vehicles, give each one a track ID, and count how many cross a configured line, by class and by direction.
+Traffic analytics on a local video: detect vehicles, track stable IDs, count line crossings, project tracks onto road meters, estimate per-vehicle speed, flag wrong-way travel, and emit deduplicated JSONL events with evidence frames.
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
-This README records the Phase 1 method and the numbers measured on the development PC. Later phases (speed, wrong-way, local fine-tune, API, scaling) are planned and are not implemented yet.
+This README records the Phase 1 and Phase 2 methods and the numbers measured on the development PC. Later phases (local fine-tune, API/dashboard, scaling) are planned and are not implemented yet.
 
 ## Status
 
-Phase 1 steps 1.1 to 1.6 are implemented:
+Phase 1 (steps 1.1 to 1.6) and Phase 2 (steps 2.1 to 2.5) are implemented and verified:
 
+Phase 1:
 1. Project setup
 2. Frame-by-frame video reading
 3. YOLO26n detection
@@ -17,7 +18,22 @@ Phase 1 steps 1.1 to 1.6 are implemented:
 5. ByteTrack tracking
 6. Counting line
 
-The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`.
+Phase 2:
+1. 4-point road homography calibration (`scripts/calibrate_road.py`)
+2. Bottom-center projection to road meters and bird's-eye debug plot (`scripts/project_debug.py`)
+3. Source-timestamp per-track speed estimation (`scripts/evaluate_speed.py`)
+4. Lane-polygon wrong-way detection with N-consistent-frame filtering (`scripts/evaluate_wrong_way.py`)
+5. Deduplicated typed JSONL events with JPEG evidence frames (`scripts/analyze_video.py`)
+
+Phase 2 exit items:
+
+| Exit item | Status |
+| --- | --- |
+| Median speed error measured and written in the README | Done. 4.88 km/h median absolute error (18.4% median relative error) across 5 hand-timed vehicles (`configs/eval_speed.yaml`). |
+| Wrong-way precision and recall measured on labelled clips | Done. TP=7, FP=0, FN=1 on the labelled 60 s clip (`configs/eval_wrong_way.yaml`): **100.0% precision**, **87.5% recall**. |
+| All geometry tests pass without a model | Done. 191 pytest tests pass (including homography, top-down, speed, wrong-way, and event tests with zero model/video). |
+
+The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`. Phase 2 scripts were run the same day; outputs include `outputs/phase2/analyzed.mp4`, `outputs/phase2/events.jsonl`, and `outputs/phase2/topdown_tracks.png`.
 
 Phase 1 exit items:
 
@@ -38,9 +54,14 @@ video file
   -> read one frame at a time (stride and resize from YAML)
   -> YOLO26n, classes car / motorcycle / bus / truck
   -> ByteTrack, stable IDs
-  -> bottom-center of the box crosses the counting line
-  -> annotated MP4 and per-class, per-direction totals
+  -> bottom-center anchor -> road meters (homography)
+  -> per-track speed (source-timestamp window) + lane wrong-way check
+  -> bottom-center crosses counting line -> line_crossing events
+  -> deduplicated JSONL events + evidence JPEGs
+  -> annotated MP4, top-down trajectory plot, per-class per-direction totals
 ```
+
+Phase 1 only (count, no speed or JSONL): `python scripts/count_video.py`. Full Phase 2: `python scripts/analyze_video.py`.
 
 Current counting line, as fractions of the frame:
 
@@ -131,7 +152,7 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Last full test run recorded in development, 2026-12-19: 136 tests passed, ruff clean. Geometry and counting tests run without a model and without a video.
+Last full test run recorded in development, 2026-12-19: 191 tests passed, ruff clean. Geometry, counting, homography, speed, wrong-way, and event tests run without a model and without a video.
 
 Every script accepts `--config`, default `configs/pipeline.yaml`.
 
@@ -392,8 +413,94 @@ Use the 2026-12-19 re-run as the current figures. All of these are on the i5-650
 | Detection benchmark | 200 frames, OpenVINO | 47.0 ms mean, 21.3 FPS |
 | Tracking video | 120 s, detect + track + draw + write | 13.9 FPS |
 | Counting video | 60 s, detect + track + count + draw + write | 12.0 FPS |
+| Phase 2 analysis | 60 s, detect + track + count + speed + wrong-way + JSONL + draw + write | 12.4 FPS |
 
 These FPS values are not the camera’s 30 FPS. They are how fast this PC processed the configured pipeline.
+
+## How to run Phase 2
+
+Run these from the repository root with the venv activated.
+
+### 1. Road calibration (Step 2.1)
+
+Verify the pre-seeded 4-point road homography and save the metric grid overlay:
+
+```powershell
+python scripts/calibrate_road.py --verify-only
+```
+
+To interactively click 4 new road corners and write normalized coordinates back to `configs/pipeline.yaml`:
+
+```powershell
+python scripts/calibrate_road.py --save
+```
+
+2026-12-19 calibration result on `data/traffic stable.mp4` (6.0 m × 7.0 m road quad):
+
+- Reference check (parked Toyota HiAce rear width on frame 0): measured **1.79 m** vs **1.88 m** expected (**4.65% error**, within 10%).
+- Independent check on frame 1012 (Honda Vezel): projected wheelbase 2.55 m vs 2.61 m spec (2.3% error), length 4.35 m vs 4.30 m spec (1.2% error).
+- Overlay written to `outputs/calibration/calibration_check.jpg`.
+
+### 2. Metric projection and top-down plot (Step 2.2)
+
+```powershell
+python scripts/project_debug.py --seconds 25
+```
+
+Projects each track's bottom-center anchor to road meters and saves `outputs/projection/topdown_tracks.png`. Visually confirmed Pakistani left-hand lane directions on this camera: **far lane flows rightward (`[+1, 0]`)**, **near lane flows leftward (`[-1, 0]`)**.
+
+### 3. Speed evaluation (Step 2.3)
+
+```powershell
+python scripts/evaluate_speed.py
+```
+
+`SpeedEstimator` computes road-plane displacement over a rolling `0.4 s` source-timestamp window (invariant to frame stride), clamps sub-`0.35 m` jitter to `0.0 km/h`, drops spikes above `140 km/h`, and smooths with EMA (`alpha = 0.50`).
+
+2026-12-19 comparison against 5 vehicles hand-timed on the 1-meter road grid (`configs/eval_speed.yaml`):
+
+| Vehicle | Track | Hand-timed GT | Estimated | Abs error | Rel error |
+| --- | --- | --- | --- | --- | --- |
+| Motorcycle rightward (blue shirt) | #13 | 32.6 km/h (4.83 m / 0.53 s) | 26.5 km/h | 6.1 km/h | 18.8% |
+| Motorcycle near lane (black shirt) | #16 | 9.6 km/h (3.72 m / 1.40 s) | 11.0 km/h | 1.4 km/h | 14.9% |
+| Painted truck rightward | #24 | 20.6 km/h (6.10 m / 1.07 s) | 15.1 km/h | 5.5 km/h | 26.8% |
+| Honda Vezel car rightward | #29 | 17.7 km/h (5.25 m / 1.07 s) | 15.9 km/h | 1.8 km/h | 10.1% |
+| Motorcycle leftward (red) | #47 | 26.5 km/h (5.40 m / 0.73 s) | 21.6 km/h | 4.9 km/h | 18.4% |
+
+- **Median absolute speed error:** **4.88 km/h**
+- **Median relative speed error:** **18.4%**
+- Main error source: bounding-box bottom-centers shift slightly backward as vehicles enter the right-side tree foliage or emerge from behind the left utility pole (especially long trucks like `#24`).
+
+### 4. Wrong-way evaluation (Step 2.4)
+
+```powershell
+python scripts/evaluate_wrong_way.py
+```
+
+`WrongWayDetector` checks lane containment via ray-casting `point_in_polygon`, ignores sub-`0.15 m` steps so stationary vehicles never accumulate alerts, and flags a track only after `5` consecutive opposing steps (`cos <= -0.5`) covering at least `1.5 m`.
+
+2026-12-19 result on the visually labelled 60-second clip (`configs/eval_wrong_way.yaml`, 8 ground-truth wrong-way incidents):
+
+- **TP:** 7 (`#0`, `#7`, `#13`, `#16`, `#17`, `#49`, `#51`, all in `near_lane`)
+- **FP:** 0 (parked van, normal traffic, and perpendicular turners produced zero false alerts)
+- **FN:** 1 (beige-jacket rider travelling leftward right on the `far_lane` centerline border at `t = 42.8–44.2 s`)
+- **Precision:** **100.0%**
+- **Recall:** **87.5%**
+
+### 5. End-to-end Phase 2 analysis and JSONL events (Step 2.5)
+
+```powershell
+python scripts/analyze_video.py --seconds 60
+```
+
+Streams the clip once and writes:
+
+- `outputs/phase2/analyzed.mp4` — annotated video with lane polygons, speed labels (`km/h`), red `WRONG WAY` alerts, and counting line totals
+- `outputs/phase2/events.jsonl` — typed deduplicated events (`line_crossing`, `wrong_way`, `overspeed`), one event per incident
+- `outputs/phase2/evidence/*.jpg` — annotated evidence frames for `wrong_way` and `overspeed` events
+- `outputs/phase2/topdown_tracks.png` — bird's-eye metric trajectory summary
+
+2026-12-19 result (60 s, 900 frames, stride 2): 72.3 s (**12.4 FPS**), **37 unique events** (`line_crossing: 29`, `wrong_way: 7`, `overspeed: 1`), 0 duplicate event IDs, 8 evidence JPEGs verified on disk.
 
 ## Configuration
 
@@ -427,8 +534,22 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `benchmark.frames` | 200 |
 | `benchmark.warmup` | 10 |
 | `benchmark.match_iou` | 0.5 |
+| `calibration.image_points` | 4 corners: far-left, far-right, near-right, near-left (normalized) |
+| `calibration.world_points_m` | 6.0 m × 7.0 m road rectangle |
+| `calibration.reference_check.expected_meters` | 1.88 (HiAce rear width sanity check) |
+| `speed.window_seconds` | 0.4 |
+| `speed.min_displacement_m` | 0.35 |
+| `speed.smoothing_alpha` | 0.50 |
+| `speed.speed_limit_kmh` | 60.0 (overspeed events) |
+| `wrong_way.lanes` | `far_lane` rightward `[1, 0]`, `near_lane` leftward `[-1, 0]` |
+| `wrong_way.min_consecutive_frames` | 5 |
+| `events.jsonl_path` | `outputs/phase2/events.jsonl` |
+| `events.max_seconds` | 60 |
+| `events.output_video` | `outputs/phase2/analyzed.mp4` |
 
-Change the line in the YAML if the camera view changes. Coordinates are fractions from 0 to 1, so the same line stays in place if `resize_width` changes.
+Evaluation ground truth (not loaded by the main pipeline): `configs/eval_speed.yaml`, `configs/eval_wrong_way.yaml`.
+
+Change the line or lane polygons in the YAML if the camera view changes. Coordinates are fractions from 0 to 1, so geometry stays aligned when `resize_width` changes. Re-calibrate road meters with `python scripts/calibrate_road.py --save`.
 
 ## Known limitations
 
@@ -439,8 +560,10 @@ Change the line in the YAML if the camera view changes. Coordinates are fraction
 - About half of the track IDs lasted under 1 second. Many of those are short fragments, not separate vehicles that crossed the line.
 - OpenVINO’s first call is several seconds because the graph is compiled. Timed FPS excludes that warmup.
 - End-to-end counting on this PC was 12.0 FPS, below the camera’s 30 FPS.
-- The counting line is specific to this camera view.
-- `src/traffic/events/` and `src/traffic/api/` are placeholders.
+- The counting line, lane polygons, and road homography are specific to this camera view.
+- Speed uses box bottom-centers; occlusion (pole, tree) and long vehicles skew estimates (median **4.88 km/h** abs error on 5 hand-timed vehicles).
+- Wrong-way uses lane polygons: one labelled miss on the `far_lane` centerline border (**87.5%** recall on the 60 s eval clip); **0** false positives on that clip.
+- `src/traffic/api/` is a placeholder for Phase 4 (streaming/API dashboard).
 
 ## Tests
 
@@ -449,12 +572,14 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Counting-line geometry and the counter are tested with synthetic points and tracks. Those tests do not load YOLO and do not open the video.
+Homography, counting line, speed estimator, wrong-way detector, and event recorder are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `evaluate_*.py`) need the sample clip and weights locally.
 
 ## Layout
 
 ```
 configs/pipeline.yaml
+configs/eval_speed.yaml
+configs/eval_wrong_way.yaml
 docs/phase-1.md ... docs/phase-5.md
 scripts/check_setup.py
 scripts/read_video.py
@@ -463,11 +588,16 @@ scripts/export_openvino.py
 scripts/benchmark_backends.py
 scripts/track_video.py
 scripts/count_video.py
+scripts/calibrate_road.py
+scripts/project_debug.py
+scripts/evaluate_speed.py
+scripts/evaluate_wrong_way.py
+scripts/analyze_video.py
 src/traffic/ingest/
 src/traffic/detection/
 src/traffic/tracking/
-src/traffic/analytics/
-src/traffic/events/
+src/traffic/analytics/   # line, counter, homography, speed, wrong_way, topdown, draw
+src/traffic/events/      # models, recorder, JSONL writer
 src/traffic/api/
 tests/
 data/          gitignored
@@ -479,9 +609,8 @@ outputs/       gitignored
 
 Not implemented yet:
 
-- Phase 2: speed and wrong-way detection, using a road calibration and lane directions
 - Phase 3: fine-tune on local traffic so rickshaw and Qingqi are their own classes
-- Phase 4: events, API, and a dashboard
+- Phase 4: events streaming, API, and a dashboard
 - Phase 5: scaling and benchmarks on rented hardware
 
 ## Privacy

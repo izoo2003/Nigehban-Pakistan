@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,11 +76,82 @@ class CountingConfig:
 
 
 @dataclass(frozen=True)
+class ReferenceCheckConfig:
+    """Two image points (fractions) and their known real-world distance."""
+
+    start: tuple[float, float]
+    end: tuple[float, float]
+    expected_meters: float
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    """4-point road homography: normalized image corners -> road meters."""
+
+    image_points: tuple[
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+    ]
+    world_points_m: tuple[
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+    ]
+    reference_check: ReferenceCheckConfig | None
+    debug_image: Path
+
+
+@dataclass(frozen=True)
+class SpeedConfig:
+    window_seconds: float
+    min_samples: int
+    min_displacement_m: float
+    max_plausible_kmh: float
+    smoothing_alpha: float
+    speed_limit_kmh: float | None
+
+
+@dataclass(frozen=True)
+class LaneConfig:
+    """One lane polygon (normalized image fractions) and allowed road-meter heading."""
+
+    name: str
+    polygon: tuple[tuple[float, float], ...]
+    allowed_direction: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class WrongWayConfig:
+    lanes: tuple[LaneConfig, ...]
+    min_consecutive_frames: int
+    min_step_m: float
+    min_total_distance_m: float
+    opposing_cos_threshold: float
+
+
+@dataclass(frozen=True)
+class EventsConfig:
+    jsonl_path: Path
+    evidence_dir: Path
+    save_evidence: bool
+    output_video: Path
+    topdown_image: Path
+    max_seconds: float | None
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     video: VideoConfig
     detection: DetectionConfig
     tracking: TrackingConfig
     counting: CountingConfig
+    calibration: CalibrationConfig
+    speed: SpeedConfig
+    wrong_way: WrongWayConfig
+    events: EventsConfig
     debug: DebugConfig
     benchmark: BenchmarkConfig
 
@@ -102,6 +174,10 @@ def load_config(path: str | Path) -> PipelineConfig:
         detection=detection,
         tracking=tracking,
         counting=_parse_counting(_section(raw, "counting")),
+        calibration=_parse_calibration(_section(raw, "calibration")),
+        speed=_parse_speed(_section(raw, "speed")),
+        wrong_way=_parse_wrong_way(_section(raw, "wrong_way")),
+        events=_parse_events(_section(raw, "events")),
         debug=_parse_debug(_section(raw, "debug")),
         benchmark=_parse_benchmark(_section(raw, "benchmark")),
     )
@@ -240,6 +316,186 @@ def _unit_point(
         raise ConfigError(
             f"{name}.{key} must be [x, y] with each value from 0 to 1, got {value!r}"
         )
+    return float(value[0]), float(value[1])
+
+
+def _parse_calibration(calibration: dict[str, Any]) -> CalibrationConfig:
+    image_raw = calibration.get("image_points")
+    world_raw = calibration.get("world_points_m")
+    if not isinstance(image_raw, list) or len(image_raw) != 4:
+        raise ConfigError("calibration.image_points must list exactly 4 [x, y] points")
+    if not isinstance(world_raw, list) or len(world_raw) != 4:
+        raise ConfigError("calibration.world_points_m must list exactly 4 [x, y] points")
+
+    image_points = tuple(
+        _check_unit_point(point, f"calibration.image_points[{idx}]")
+        for idx, point in enumerate(image_raw)
+    )
+    world_points = tuple(
+        _check_xy_point(point, f"calibration.world_points_m[{idx}]")
+        for idx, point in enumerate(world_raw)
+    )
+    if len(set(image_points)) != 4:
+        raise ConfigError("calibration.image_points must be 4 distinct points")
+    if len(set(world_points)) != 4:
+        raise ConfigError("calibration.world_points_m must be 4 distinct points")
+
+    ref_raw = calibration.get("reference_check")
+    reference_check: ReferenceCheckConfig | None = None
+    if ref_raw is not None:
+        if not isinstance(ref_raw, dict):
+            raise ConfigError("calibration.reference_check must be a mapping or null")
+        start = _unit_point(ref_raw, "calibration.reference_check", "start")
+        end = _unit_point(ref_raw, "calibration.reference_check", "end")
+        if start == end:
+            raise ConfigError("calibration.reference_check start and end must differ")
+        expected = _positive_float(
+            ref_raw, "calibration.reference_check", "expected_meters", 0.0
+        )
+        reference_check = ReferenceCheckConfig(
+            start=start, end=end, expected_meters=expected
+        )
+
+    return CalibrationConfig(
+        image_points=(
+            image_points[0],
+            image_points[1],
+            image_points[2],
+            image_points[3],
+        ),
+        world_points_m=(
+            world_points[0],
+            world_points[1],
+            world_points[2],
+            world_points[3],
+        ),
+        reference_check=reference_check,
+        debug_image=_required_path(calibration, "calibration", "debug_image"),
+    )
+
+
+def _parse_speed(speed: dict[str, Any]) -> SpeedConfig:
+    name = "speed"
+    min_samples = _positive_int(speed, name, "min_samples", default=3)
+    if min_samples < 2:
+        raise ConfigError(f"speed.min_samples must be >= 2, got {min_samples!r}")
+    alpha = speed.get("smoothing_alpha", 0.35)
+    if not _is_number(alpha) or not 0 < alpha <= 1:
+        raise ConfigError(f"speed.smoothing_alpha must be in (0, 1], got {alpha!r}")
+    limit_raw = speed.get("speed_limit_kmh")
+    speed_limit = (
+        None
+        if limit_raw is None
+        else _positive_float(speed, name, "speed_limit_kmh", 0.0)
+    )
+    return SpeedConfig(
+        window_seconds=_positive_float(speed, name, "window_seconds", 0.8),
+        min_samples=min_samples,
+        min_displacement_m=_non_negative_float(speed, name, "min_displacement_m", 0.5),
+        max_plausible_kmh=_positive_float(speed, name, "max_plausible_kmh", 140.0),
+        smoothing_alpha=float(alpha),
+        speed_limit_kmh=speed_limit,
+    )
+
+
+def _parse_wrong_way(wrong_way: dict[str, Any]) -> WrongWayConfig:
+    lanes_raw = wrong_way.get("lanes")
+    if not isinstance(lanes_raw, list) or not lanes_raw:
+        raise ConfigError("wrong_way.lanes must be a non-empty list of lanes")
+
+    lanes: list[LaneConfig] = []
+    seen_names: set[str] = set()
+    for idx, item in enumerate(lanes_raw):
+        prefix = f"wrong_way.lanes[{idx}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{prefix} must be a mapping")
+        lane_name = item.get("name")
+        if not isinstance(lane_name, str) or not lane_name:
+            raise ConfigError(f"{prefix}.name must be a non-empty string")
+        if lane_name in seen_names:
+            raise ConfigError(f"Duplicate lane name in wrong_way.lanes: {lane_name!r}")
+        seen_names.add(lane_name)
+
+        poly_raw = item.get("polygon")
+        if not isinstance(poly_raw, list) or len(poly_raw) < 3:
+            raise ConfigError(f"{prefix}.polygon must list at least 3 [x, y] points")
+        polygon = tuple(
+            _check_unit_point(pt, f"{prefix}.polygon[{p_idx}]")
+            for p_idx, pt in enumerate(poly_raw)
+        )
+
+        dx, dy = _check_xy_point(item.get("allowed_direction"), f"{prefix}.allowed_direction")
+        norm = math.hypot(dx, dy)
+        if norm == 0.0:
+            raise ConfigError(f"{prefix}.allowed_direction must be a non-zero vector")
+        lanes.append(
+            LaneConfig(
+                name=lane_name,
+                polygon=polygon,
+                allowed_direction=(dx / norm, dy / norm),
+            )
+        )
+
+    cos_threshold = wrong_way.get("opposing_cos_threshold", -0.5)
+    if not _is_number(cos_threshold) or not -1.0 < cos_threshold < 0.0:
+        raise ConfigError(
+            "wrong_way.opposing_cos_threshold must be between -1 and 0, "
+            f"got {cos_threshold!r}"
+        )
+
+    return WrongWayConfig(
+        lanes=tuple(lanes),
+        min_consecutive_frames=_positive_int(
+            wrong_way, "wrong_way", "min_consecutive_frames", default=5
+        ),
+        min_step_m=_non_negative_float(wrong_way, "wrong_way", "min_step_m", 0.15),
+        min_total_distance_m=_non_negative_float(
+            wrong_way, "wrong_way", "min_total_distance_m", 1.5
+        ),
+        opposing_cos_threshold=float(cos_threshold),
+    )
+
+
+def _parse_events(events: dict[str, Any]) -> EventsConfig:
+    save_evidence = events.get("save_evidence", True)
+    if not isinstance(save_evidence, bool):
+        raise ConfigError(
+            f"events.save_evidence must be a boolean, got {save_evidence!r}"
+        )
+    max_seconds = events.get("max_seconds")
+    return EventsConfig(
+        jsonl_path=_required_path(events, "events", "jsonl_path"),
+        evidence_dir=_required_path(events, "events", "evidence_dir"),
+        save_evidence=save_evidence,
+        output_video=_required_path(events, "events", "output_video"),
+        topdown_image=_required_path(events, "events", "topdown_image"),
+        max_seconds=(
+            None
+            if max_seconds is None
+            else _positive_float(events, "events", "max_seconds", 0.0)
+        ),
+    )
+
+
+def _check_unit_point(value: Any, label: str) -> tuple[float, float]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(_is_number(item) and 0 <= item <= 1 for item in value)
+    ):
+        raise ConfigError(
+            f"{label} must be [x, y] with each value from 0 to 1, got {value!r}"
+        )
+    return float(value[0]), float(value[1])
+
+
+def _check_xy_point(value: Any, label: str) -> tuple[float, float]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(_is_number(item) and math.isfinite(float(item)) for item in value)
+    ):
+        raise ConfigError(f"{label} must be [x, y] with finite numbers, got {value!r}")
     return float(value[0]), float(value[1])
 
 

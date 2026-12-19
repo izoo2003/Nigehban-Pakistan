@@ -1,0 +1,33 @@
+# Five vehicles hand-timed on data/traffic stable.mp4 (0-60 s) against the
+# calibrated 1-meter road grid (x = 0..6 m) by inspecting entry and exit frames.
+# Ground-truth speed = (distance_m / (exit_s - entry_s)) * 3.6.
+vehicles:
+  - label: "motorcycle rightward (blue shirt)"
+    track_id: 13
+    entry_s: 17.267   # frame 518: wheel center at x = 0.42 m
+    exit_s: 17.800    # frame 534: wheel center at x = 5.25 m
+    distance_m: 4.83
+
+  - label: "motorcycle near lane (black shirt)"
+    track_id: 16
+    entry_s: 20.133   # frame 604: wheel center at (2.95 m, 7.20 m)
+    exit_s: 21.533    # frame 646: wheel center at (6.20 m, 5.40 m)
+    distance_m: 3.72  # 2D road-plane travel hypot(3.25, -1.80)
+
+  - label: "painted truck rightward"
+    track_id: 24
+    entry_s: 30.133   # frame 904: rear wheel at x = -1.95 m
+    exit_s: 31.200    # frame 936: rear wheel at x = 4.15 m
+    distance_m: 6.10
+
+  - label: "Honda Vezel car rightward"
+    track_id: 29
+    entry_s: 33.733   # frame 1012: rear wheel at x = -1.10 m
+    exit_s: 34.800    # frame 1044: rear wheel at x = 4.15 m
+    distance_m: 5.25
+
+  - label: "motorcycle leftward (red)"
+    track_id: 47
+    entry_s: 46.600   # frame 1398: front wheel at x = 5.15 m
+    exit_s: 47.333    # frame 1420: front wheel at x = -0.25 m
+    distance_m: 5.40

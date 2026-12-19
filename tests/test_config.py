@@ -47,6 +47,50 @@ def _base() -> dict[str, Any]:
             "max_seconds": 60,
             "output_video": "outputs/counting/counted.mp4",
         },
+        "calibration": {
+            "image_points": [[0.33, 0.41], [0.65, 0.43], [0.80, 0.83], [0.20, 0.79]],
+            "world_points_m": [[0.0, 0.0], [6.0, 0.0], [6.0, 7.0], [0.0, 7.0]],
+            "reference_check": {
+                "start": [0.576, 0.385],
+                "end": [0.662, 0.388],
+                "expected_meters": 1.88,
+            },
+            "debug_image": "outputs/calibration/calibration_check.jpg",
+        },
+        "speed": {
+            "window_seconds": 0.8,
+            "min_samples": 3,
+            "min_displacement_m": 0.5,
+            "max_plausible_kmh": 140.0,
+            "smoothing_alpha": 0.35,
+            "speed_limit_kmh": 60.0,
+        },
+        "wrong_way": {
+            "lanes": [
+                {
+                    "name": "far_lane",
+                    "polygon": [[0.04, 0.405], [0.88, 0.435], [0.88, 0.565], [0.04, 0.515]],
+                    "allowed_direction": [-1.0, 0.0],
+                },
+                {
+                    "name": "near_lane",
+                    "polygon": [[0.04, 0.525], [0.88, 0.580], [0.88, 0.880], [0.04, 0.800]],
+                    "allowed_direction": [1.0, 0.0],
+                },
+            ],
+            "min_consecutive_frames": 5,
+            "min_step_m": 0.15,
+            "min_total_distance_m": 1.5,
+            "opposing_cos_threshold": -0.5,
+        },
+        "events": {
+            "jsonl_path": "outputs/phase2/events.jsonl",
+            "evidence_dir": "outputs/phase2/evidence",
+            "save_evidence": True,
+            "output_video": "outputs/phase2/analyzed.mp4",
+            "topdown_image": "outputs/phase2/topdown_tracks.png",
+            "max_seconds": 60,
+        },
         "benchmark": {
             "models": ["models/yolo26n.pt", "models/yolo26n_openvino_model"],
             "frames": 200,
@@ -97,6 +141,34 @@ def test_valid_config_loads(tmp_path: Path) -> None:
     assert config.counting.recount_cooldown_seconds == 1.0
     assert config.counting.max_seconds == 60.0
     assert config.counting.output_video == Path("outputs/counting/counted.mp4")
+    assert len(config.calibration.image_points) == 4
+    assert config.calibration.world_points_m == (
+        (0.0, 0.0),
+        (6.0, 0.0),
+        (6.0, 7.0),
+        (0.0, 7.0),
+    )
+    assert config.calibration.reference_check is not None
+    assert config.calibration.reference_check.expected_meters == 1.88
+    assert config.calibration.debug_image == Path("outputs/calibration/calibration_check.jpg")
+    assert config.speed.window_seconds == 0.8
+    assert config.speed.min_samples == 3
+    assert config.speed.min_displacement_m == 0.5
+    assert config.speed.max_plausible_kmh == 140.0
+    assert config.speed.smoothing_alpha == 0.35
+    assert config.speed.speed_limit_kmh == 60.0
+    assert [lane.name for lane in config.wrong_way.lanes] == ["far_lane", "near_lane"]
+    assert config.wrong_way.lanes[0].allowed_direction == (-1.0, 0.0)
+    assert config.wrong_way.min_consecutive_frames == 5
+    assert config.wrong_way.min_step_m == 0.15
+    assert config.wrong_way.min_total_distance_m == 1.5
+    assert config.wrong_way.opposing_cos_threshold == -0.5
+    assert config.events.jsonl_path == Path("outputs/phase2/events.jsonl")
+    assert config.events.evidence_dir == Path("outputs/phase2/evidence")
+    assert config.events.save_evidence is True
+    assert config.events.output_video == Path("outputs/phase2/analyzed.mp4")
+    assert config.events.topdown_image == Path("outputs/phase2/topdown_tracks.png")
+    assert config.events.max_seconds == 60.0
 
 
 def test_tracking_max_seconds_can_be_null(tmp_path: Path) -> None:
@@ -276,11 +348,112 @@ def test_zero_length_counting_line_is_rejected(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "section", ["video", "detection", "tracking", "counting", "debug", "benchmark"]
+    "section",
+    [
+        "video",
+        "detection",
+        "tracking",
+        "counting",
+        "calibration",
+        "speed",
+        "wrong_way",
+        "events",
+        "debug",
+        "benchmark",
+    ],
 )
 def test_missing_section_is_rejected(tmp_path: Path, section: str) -> None:
     data = _base()
     del data[section]
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_calibration_reference_check_can_be_null(tmp_path: Path) -> None:
+    data = _base()
+    data["calibration"]["reference_check"] = None
+    assert load_config(_write(tmp_path, data)).calibration.reference_check is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("image_points", [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]),
+        ("image_points", [[0.1, 0.1], [0.1, 0.1], [0.3, 0.3], [0.4, 0.4]]),
+        ("image_points", [[1.2, 0.1], [0.2, 0.2], [0.3, 0.3], [0.4, 0.4]]),
+        ("world_points_m", [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+        ("world_points_m", [[0.0, 0.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+    ],
+)
+def test_invalid_calibration_points_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["calibration"][key] = value
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("window_seconds", 0),
+        ("min_samples", 1),
+        ("min_displacement_m", -0.1),
+        ("max_plausible_kmh", 0),
+        ("smoothing_alpha", 0),
+        ("smoothing_alpha", 1.5),
+        ("speed_limit_kmh", -10),
+    ],
+)
+def test_invalid_speed_values_are_rejected(tmp_path: Path, key: str, value: Any) -> None:
+    data = _base()
+    data["speed"][key] = value
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_wrong_way_direction_is_normalized(tmp_path: Path) -> None:
+    data = _base()
+    data["wrong_way"]["lanes"][0]["allowed_direction"] = [3.0, 4.0]
+    lane = load_config(_write(tmp_path, data)).wrong_way.lanes[0]
+    assert lane.allowed_direction == pytest.approx((0.6, 0.8))
+
+
+def test_wrong_way_rejects_bad_lanes_and_thresholds(tmp_path: Path) -> None:
+    bad_empty = _base()
+    bad_empty["wrong_way"]["lanes"] = []
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, bad_empty))
+
+    bad_dup = _base()
+    bad_dup["wrong_way"]["lanes"][1]["name"] = "far_lane"
+    with pytest.raises(ConfigError, match="Duplicate"):
+        load_config(_write(tmp_path, bad_dup))
+
+    bad_dir = _base()
+    bad_dir["wrong_way"]["lanes"][0]["allowed_direction"] = [0.0, 0.0]
+    with pytest.raises(ConfigError, match="non-zero"):
+        load_config(_write(tmp_path, bad_dir))
+
+    bad_cos = _base()
+    bad_cos["wrong_way"]["opposing_cos_threshold"] = 0.2
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, bad_cos))
+
+
+def test_events_optional_values(tmp_path: Path) -> None:
+    data = _base()
+    data["events"]["max_seconds"] = None
+    data["events"]["save_evidence"] = False
+    cfg = load_config(_write(tmp_path, data)).events
+    assert cfg.max_seconds is None
+    assert cfg.save_evidence is False
+
+
+def test_invalid_events_save_evidence_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["events"]["save_evidence"] = "yes"
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, data))
 
@@ -296,3 +469,5 @@ def test_repo_config_loads() -> None:
     assert config.counting.positive_direction == "leftward"
     assert config.counting.negative_direction == "rightward"
     assert config.counting.recount_cooldown_seconds == 1.0
+    assert len(config.calibration.image_points) == 4
+    assert len(config.wrong_way.lanes) == 2

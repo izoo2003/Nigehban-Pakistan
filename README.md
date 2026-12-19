@@ -1,0 +1,501 @@
+# Nigehban Pakistan
+
+Traffic analytics on a local video: detect vehicles, give each one a track ID, and count how many cross a configured line, by class and by direction.
+
+Repository: https://github.com/izoo2003/Nigehban-Pakistan
+
+This README records the Phase 1 method and the numbers measured on the development PC. Later phases (speed, wrong-way, local fine-tune, API, scaling) are planned and are not implemented yet.
+
+## Status
+
+Phase 1 steps 1.1 to 1.6 are implemented:
+
+1. Project setup
+2. Frame-by-frame video reading
+3. YOLO26n detection
+4. OpenVINO export and a PyTorch comparison
+5. ByteTrack tracking
+6. Counting line
+
+The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`.
+
+Phase 1 exit items:
+
+| Exit item | Status |
+| --- | --- |
+| One command processes a video end to end | Done. `python scripts/count_video.py` reads, detects, tracks, counts, and writes the annotated video. |
+| Count within 10% of a manual count | Not met on the 2026-12-17 check. System crossings: 32. Manual passages of the same line: 29. That is about 10% high. |
+| FPS recorded in the README | Recorded below from the measured runs. |
+
+The 2026-12-19 count run produced the same 32 crossings as the 2026-12-17 run. No new manual tally was made on 2026-12-19.
+
+## What the pipeline does
+
+A box on one frame is not a count. The same vehicle appears in many frames. Tracking gives that vehicle one ID. The counting line turns “this ID was seen” into “this ID crossed this point.”
+
+```
+video file
+  -> read one frame at a time (stride and resize from YAML)
+  -> YOLO26n, classes car / motorcycle / bus / truck
+  -> ByteTrack, stable IDs
+  -> bottom-center of the box crosses the counting line
+  -> annotated MP4 and per-class, per-direction totals
+```
+
+Current counting line, as fractions of the frame:
+
+- start `[0.55, 0.38]` — far side of the road
+- end `[0.45, 0.88]` — near side of the road
+- placed across the open asphalt between the pole and the tree
+- on the 960x540 processed frame this is pixel line `(528, 205) -> (432, 475)`
+
+Directions:
+
+- `leftward`: the anchor moves onto the positive side of the directed line (right side to left side)
+- `rightward`: the anchor moves onto the negative side (left side to right side)
+
+## Hardware
+
+All numbers in this README were measured on:
+
+- Windows
+- Intel Core i5-6500T, 2.50 GHz, 4 cores
+- 8 GB RAM
+- Intel HD Graphics 530
+- No NVIDIA GPU and no CUDA
+
+Inference is on the CPU. PyTorch is the CPU build. OpenVINO also runs on the CPU. The machine does not train models. Training, when Phase 3 starts, is planned for Kaggle or Colab.
+
+Video is read one frame at a time. The whole clip is not loaded into memory. The benchmark script is the exception that keeps a fixed set of already-read frames in RAM so both backends see the same images: 210 frames of `(540, 960, 3)`, 327 MB, on the 2026-12-19 run.
+
+## Software
+
+Measured environment:
+
+- Python 3.12.10
+- numpy 2.5.5
+- opencv-python 5.1.0.95
+- openvino 2026.5.1
+- pyyaml 6.0.5
+- supervision 0.34.0
+- torch 2.14.1 (CPU)
+- torchvision 0.29.1
+- trackers 2.7.1
+- ultralytics 8.4.244
+- pytest 9.2.0
+- ruff 0.17.7
+
+ByteTrack is used from the `trackers` package. This supervision version no longer provides `sv.ByteTrack`.
+
+Pinned installs are in `requirements.txt`.
+
+## Sample clip
+
+Measurements use `data/traffic stable.mp4`:
+
+- fixed CCTV view
+- 1280x720
+- 30.00 FPS
+- 30593 frames reported
+- about 17 minutes
+
+The video is not in git. Place it at `data/traffic stable.mp4`, or change `video.path` in `configs/pipeline.yaml`.
+
+An earlier clip, a multi-location handheld compilation, was used only for the first detection check and then replaced. It is not the clip behind the tracking and counting numbers.
+
+## Setup
+
+From the repository root, in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+Use the CPU build of PyTorch. This PC has no CUDA GPU.
+
+Weights and outputs are gitignored:
+
+- `models/yolo26n.pt` — detector weights. If the file is missing, Ultralytics can download it on the first detection run.
+- `models/yolo26n_openvino_model/` — created by the export script
+- `data/` — the video
+- `outputs/` — sample frames and annotated videos
+
+Check the environment:
+
+```powershell
+python scripts/check_setup.py
+python -m pytest -q
+python -m ruff check src tests scripts
+```
+
+Last full test run recorded in development, 2026-12-17: 128 tests passed, ruff clean. Geometry and counting tests run without a model and without a video.
+
+Every script accepts `--config`, default `configs/pipeline.yaml`.
+
+## How to run Phase 1
+
+Run these from the repository root with the venv activated.
+
+### 1. Read the video
+
+```powershell
+python scripts/read_video.py
+```
+
+Logs source resolution, FPS, reported frame count, stride, resize, frames kept, and elapsed time.
+
+2026-12-19 result:
+
+- source 1280x720 at 30.00 FPS, 30593 frames reported
+- stride 2, resize width 960, max frames unset
+- frames kept 15295, last source frame index 30588
+- output size 960x540, last timestamp 1019.60 s
+- elapsed 103.70 s, 147.5 kept frames per second
+
+Stride 2 means keep one frame, skip one. The processed rate is 15 FPS. Timestamps stay on the source clock, so skipping frames does not change the time attached to a kept frame.
+
+### 2. Detect sample frames
+
+```powershell
+python scripts/detect_samples.py
+```
+
+Saves 10 annotated frames under `outputs/detections/`.
+
+Settings: YOLO26n, `imgsz` 640, confidence 0.25, classes `car`, `motorcycle`, `bus`, `truck`, device `cpu`. Frames are resized to width 960 before inference. The model letterboxes its input to the configured image size.
+
+2026-12-19 result:
+
+| Frame | Time (s) | Detections | Inference |
+| --- | --- | --- | --- |
+| 0 | 0.00 | 3: motorcycle 1, bus 1, truck 1 | 433 ms |
+| 3059 | 101.97 | 3: truck 2, bus 1 | 58 ms |
+| 6118 | 203.93 | 2: motorcycle 1, truck 1 | 55 ms |
+| 9177 | 305.90 | 2: truck 1, bus 1 | 55 ms |
+| 12236 | 407.87 | 3: motorcycle 1, truck 1, bus 1 | 53 ms |
+| 15295 | 509.83 | 2: car 1, bus 1 | 57 ms |
+| 18354 | 611.80 | 1: bus 1 | 54 ms |
+| 21413 | 713.77 | 3: motorcycle 3 | 53 ms |
+| 24472 | 815.73 | 1: motorcycle 1 | 53 ms |
+| 27531 | 917.70 | 4: car 1, motorcycle 1, bus 1, truck 1 | 55 ms |
+
+Totals across those 10 frames: motorcycle 8, bus 7, truck 7, car 2.
+
+The first call is slow because the model loads and the first graph runs. Later frames were 53–58 ms. The 2026-12-17 check on the same clip measured 57–81 ms after a 530 ms first call.
+
+### 3. Export OpenVINO
+
+```powershell
+python scripts/export_openvino.py
+```
+
+Exports `models/yolo26n.pt` to OpenVINO FP32 at `imgsz` 640, static input `640x640`.
+
+2026-12-19 result:
+
+- YOLO26n: 120 layers, 2,408,932 parameters, 5.5 GFLOPs
+- PyTorch weight file about 5.3 MB
+- OpenVINO export finished in 4.0 s
+- folder `models/yolo26n_openvino_model/` reported as 9.6 MB by the exporter and 10.1 MB by the script
+- files: `metadata.yaml`, `yolo26n.bin`, `yolo26n.xml`
+- script time 4.6 s
+- model input `(1, 3, 640, 640)`, output `(1, 84, 8400)`
+
+### 4. Compare PyTorch and OpenVINO
+
+```powershell
+python scripts/benchmark_backends.py
+```
+
+Method:
+
+- read the same frames once, stride and resize from the video config
+- 10 untimed warmup calls, then 200 timed frames
+- both models use the same detection classes, confidence, and `imgsz`
+- a `*_openvino_model` folder runs on OpenVINO; a `.pt` file runs on PyTorch
+- the first model in `benchmark.models` is the reference
+- two boxes of the same class match when IoU is at least 0.5
+
+2026-12-19 result:
+
+| Backend | Model input | Mean latency | Median | p95 | Min | Max | FPS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PyTorch `models/yolo26n.pt` | `(1, 3, 384, 640)` | 53.3 ms | 53.1 ms | 54.7 ms | 51.8 ms | 62.5 ms | 18.8 |
+| OpenVINO `models/yolo26n_openvino_model` | `(1, 3, 640, 640)` | 47.0 ms | 42.8 ms | 69.9 ms | 41.5 ms | 234.9 ms | 21.3 |
+
+Stage times, mean ms:
+
+| Backend | Preprocess | Inference | Postprocess |
+| --- | --- | --- | --- |
+| PyTorch | 1.9 | 49.7 | 1.1 |
+| OpenVINO | 3.5 | 41.3 | 1.4 |
+
+Other timings from that run:
+
+- PyTorch load 374 ms, first call 230 ms
+- OpenVINO load 5 ms, first call 3437 ms (graph compile)
+- detections on the 200 timed frames: PyTorch 350 (motorcycle 72, truck 158, car 26, bus 94); OpenVINO 361 (motorcycle 73, truck 156, car 26, bus 106)
+- agreement at IoU >= 0.50: 344 matched; 98.3% of PyTorch boxes found in the OpenVINO output; 95.3% of OpenVINO boxes confirmed by PyTorch; mean matched IoU 0.993
+- OpenVINO speed-up over PyTorch: 1.13x
+
+The input shapes differ. PyTorch letterboxes a 960x540 frame to 384x640. The exported OpenVINO model is fixed at 640x640. The FPS comparison is still on the same source frames, but the tensors are not the same size.
+
+Earlier development benchmarks on 2026-12-17, same method:
+
+- run 1: PyTorch 61.1 ms mean / 16.4 FPS, OpenVINO 50.9 ms / 19.7 FPS, 1.20x
+- run 2: PyTorch 62.4 ms / 16.0 FPS, OpenVINO 55.8 ms / 17.9 FPS, 1.12x
+- OpenVINO first call 2.0–3.0 s, PyTorch about 0.3 s
+- same agreement figures: 98.3% found, 95.3% confirmed, mean matched IoU 0.993
+
+FPS moves from run to run on this CPU. The table above is the latest full re-run.
+
+### 5. Track
+
+```powershell
+python scripts/track_video.py
+```
+
+Runs detection and ByteTrack for the first 120 seconds and writes `outputs/tracking/tracked_stride2.mp4`. `track_video.py` also accepts `--stride` to override `video.stride`.
+
+Tracking settings used for the recorded run:
+
+- processed rate 15 FPS (source 30 FPS, stride 2)
+- high confidence 0.4
+- activation confidence 0.4
+- match IoU 0.1
+- confirm a new ID after 2 consecutive processed frames
+- keep a lost track for 2.0 s
+- report tracks shorter than 1.0 s as likely fragments
+
+Activation must be at least the high-confidence threshold. In this tracker, only first-pass boxes can start a track, so a lower activation value would do nothing.
+
+2026-12-19 result:
+
+- 1800 frames, video time through 119.9 s
+- processed 1800 frames in 129.9 s
+- 13.9 FPS including decode, draw, and write
+- detections 3455, with a confirmed track ID 2968 (86%)
+- 117 unique IDs
+- median lifetime 0.7 s
+- 64 tracks shorter than 1.0 s (55%)
+
+Longest tracks on that run:
+
+| ID | Majority label | Start | End | Duration | Frames | Class votes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | truck | 0.1 s | 28.1 s | 28.0 s | 254 | bus 87, truck 164, car 3 |
+| 79 | truck | 77.5 s | 102.7 s | 25.1 s | 227 | bus 34, truck 175, car 5, motorcycle 13 |
+| 72 | truck | 72.7 s | 86.2 s | 13.5 s | 176 | motorcycle 2, truck 154, bus 3, car 17 |
+| 21 | truck | 27.5 s | 38.8 s | 11.3 s | 114 | truck 98, motorcycle 16 |
+| 39 | truck | 42.5 s | 51.9 s | 9.3 s | 107 | truck 92, motorcycle 2, bus 13 |
+
+Track `#1` is the parked van. It stayed on one ID for 28 seconds even though the detector switched the label among bus, truck, and car.
+
+2026-12-17 tracking notes, same clip and settings:
+
+- end-to-end tracking was 11.7 FPS
+- 86% of 3455 detections carried an ID, 117 IDs, 55% shorter than 1 s
+- stride 1, 2, and 3 made little difference to broken IDs, so stride 2 was kept
+- short tracks came from confidence flicker and occlusion by the pole and the tree, not from frame skip
+- visual check: a motorcycle kept its ID while crossing the near lane, including behind the tree
+
+### 6. Count
+
+```powershell
+python scripts/count_video.py
+```
+
+This is the end-to-end command. It processes the first 60 seconds, draws tracks, the counting line, and the running totals, and writes `outputs/counting/counted.mp4`.
+
+Counting method:
+
+1. The anchor is the bottom-center of the box, where the vehicle meets the road.
+2. The counter remembers the previous anchor of each track ID.
+3. A crossing is recorded only when the segment from the previous anchor to the current anchor intersects the finite counting-line segment. Crossing the infinite line beside the segment does not count.
+4. Direction comes from which side of the directed line the anchor moves to. The two sides are named in the config.
+5. The class written on the crossing is the label that ID has had most often, including the crossing frame. One bad frame does not rename the vehicle.
+6. Each ID is counted once per direction. Moving back across the line counts the other direction. A later crossing in a direction already counted for that ID is ignored.
+7. A track seen for the first time is not counted until it has a previous position.
+
+2026-12-19 result:
+
+- 900 frames, first 60 seconds, stride 2
+- processed 900 frames in 74.9 s
+- 12.0 FPS including decode, draw, and write
+- leftward: bus 1, motorcycle 9, truck 5
+- rightward: car 2, motorcycle 13, truck 2
+- crossings: 32
+
+2026-12-17 count run on the same settings: 900 frames in 76.1 s, 11.8 FPS, the same 32 crossings and the same per-class totals.
+
+Crossing log from the 2026-12-19 run:
+
+| Time (s) | Track | Class | Direction |
+| --- | --- | --- | --- |
+| 3.60 | 3 | motorcycle | rightward |
+| 4.67 | 5 | motorcycle | leftward |
+| 9.67 | 8 | truck | rightward |
+| 10.20 | 7 | motorcycle | rightward |
+| 11.80 | 4 | truck | leftward |
+| 12.80 | 10 | motorcycle | rightward |
+| 14.47 | 9 | truck | leftward |
+| 16.93 | 11 | car | rightward |
+| 17.67 | 13 | motorcycle | rightward |
+| 21.07 | 17 | motorcycle | rightward |
+| 21.20 | 17 | motorcycle | leftward |
+| 23.13 | 19 | motorcycle | leftward |
+| 27.13 | 20 | bus | leftward |
+| 27.60 | 1 | truck | leftward |
+| 31.00 | 24 | truck | rightward |
+| 34.40 | 29 | car | rightward |
+| 36.33 | 34 | motorcycle | rightward |
+| 36.67 | 34 | motorcycle | leftward |
+| 37.87 | 21 | truck | leftward |
+| 41.80 | 37 | motorcycle | leftward |
+| 43.20 | 38 | motorcycle | rightward |
+| 43.60 | 38 | motorcycle | leftward |
+| 46.53 | 45 | motorcycle | rightward |
+| 46.93 | 47 | motorcycle | leftward |
+| 49.27 | 49 | motorcycle | rightward |
+| 51.93 | 52 | motorcycle | rightward |
+| 53.73 | 51 | motorcycle | rightward |
+| 55.07 | 53 | motorcycle | rightward |
+| 56.67 | 55 | motorcycle | rightward |
+| 57.73 | 50 | truck | leftward |
+| 58.27 | 57 | motorcycle | leftward |
+| 58.53 | 58 | motorcycle | leftward |
+
+## Manual count comparison
+
+On 2026-12-17 the same 60-second clip and the same line were counted by hand. A passage counted only when the vehicle crossed that line.
+
+| | Leftward | Rightward | Total |
+| --- | --- | --- | --- |
+| System, 2026-12-17 and 2026-12-19 | bus 1, motorcycle 9, truck 5 | car 2, motorcycle 13, truck 2 | 32 |
+| Manual, 2026-12-17 | car 2, motorcycle 7, truck 1, rickshaw 2 | car 2, motorcycle 13, truck 1, rickshaw 1 | 29 |
+
+The system total is 3 higher than the manual total, about 10%.
+
+The three extra system events:
+
+- track `#17` was counted rightward at 21.07 s and leftward at 21.20 s
+- track `#38` was counted rightward at 43.20 s and leftward at 43.60 s
+- the red and white van was counted twice after an ID switch: `#20` as bus leftward at 27.13 s, then `#1` as truck leftward at 27.60 s
+
+Class names also disagree with the scene. The pretrained model has no rickshaw or Qingqi class. On the manual pass, rickshaws were present and the system labelled them truck or motorcycle. The van was labelled bus on one ID and truck on the next. Cars were sometimes labelled truck.
+
+The phase rule asks for the count to be within 10% of a manual count. 32 versus 29 was recorded as not meeting that bar.
+
+## Measured FPS summary
+
+Use the 2026-12-19 re-run as the current figures. All of these are on the i5-6500T CPU.
+
+| Stage | What was timed | Result |
+| --- | --- | --- |
+| Video read | stride 2, resize to 960x540, whole clip | 147.5 kept frames/s, 103.70 s |
+| Detection, after warmup | one 960x540 frame, PyTorch | about 53–58 ms |
+| Detection benchmark | 200 frames, PyTorch | 53.3 ms mean, 18.8 FPS |
+| Detection benchmark | 200 frames, OpenVINO | 47.0 ms mean, 21.3 FPS |
+| Tracking video | 120 s, detect + track + draw + write | 13.9 FPS |
+| Counting video | 60 s, detect + track + count + draw + write | 12.0 FPS |
+
+These FPS values are not the camera’s 30 FPS. They are how fast this PC processed the configured pipeline.
+
+## Configuration
+
+Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
+
+| Key | Value used for the measurements |
+| --- | --- |
+| `video.path` | `data/traffic stable.mp4` |
+| `video.stride` | 2 |
+| `video.resize_width` | 960 |
+| `video.max_frames` | null |
+| `detection.weights` | `models/yolo26n.pt` |
+| `detection.classes` | car, motorcycle, bus, truck |
+| `detection.confidence` | 0.25 |
+| `detection.imgsz` | 640 |
+| `detection.device` | cpu |
+| `tracking.high_confidence` | 0.4 |
+| `tracking.activation_confidence` | 0.4 |
+| `tracking.match_iou` | 0.1 |
+| `tracking.min_consecutive_frames` | 2 |
+| `tracking.lost_track_seconds` | 2.0 |
+| `tracking.short_track_seconds` | 1.0 |
+| `counting.line.start` | `[0.55, 0.38]` |
+| `counting.line.end` | `[0.45, 0.88]` |
+| `counting.directions.positive` | leftward |
+| `counting.directions.negative` | rightward |
+| `counting.max_seconds` | 60 |
+| `counting.output_video` | `outputs/counting/counted.mp4` |
+| `debug.tracking_max_seconds` | 120 |
+| `benchmark.frames` | 200 |
+| `benchmark.warmup` | 10 |
+| `benchmark.match_iou` | 0.5 |
+
+Change the line in the YAML if the camera view changes. Coordinates are fractions from 0 to 1, so the same line stays in place if `resize_width` changes.
+
+## Known limitations
+
+- Rickshaws and Qingqis are often boxed, but the class name is wrong. The model only knows COCO classes. Phase 3 is the planned local fine-tune for rickshaw, Qingqi, and local bus.
+- A detector label can flicker between bus, truck, and car on the same vehicle. Counting uses the majority label of the track, which reduces but does not remove that error.
+- ByteTrack can split one vehicle into two IDs, or reuse an ID. The van double count is an example.
+- A box that jitters across the line and back can count both directions if the anchor fully changes side. `#17` and `#38` did this within half a second.
+- About half of the track IDs lasted under 1 second. Many of those are short fragments, not separate vehicles that crossed the line.
+- OpenVINO’s first call is several seconds because the graph is compiled. Timed FPS excludes that warmup.
+- End-to-end counting on this PC was 12.0 FPS, below the camera’s 30 FPS.
+- The counting line is specific to this camera view.
+- `src/traffic/events/` and `src/traffic/api/` are placeholders.
+
+## Tests
+
+```powershell
+python -m pytest -q
+python -m ruff check src tests scripts
+```
+
+Counting-line geometry and the counter are tested with synthetic points and tracks. Those tests do not load YOLO and do not open the video.
+
+## Layout
+
+```
+configs/pipeline.yaml
+docs/phase-1.md ... docs/phase-5.md
+scripts/check_setup.py
+scripts/read_video.py
+scripts/detect_samples.py
+scripts/export_openvino.py
+scripts/benchmark_backends.py
+scripts/track_video.py
+scripts/count_video.py
+src/traffic/ingest/
+src/traffic/detection/
+src/traffic/tracking/
+src/traffic/analytics/
+src/traffic/events/
+src/traffic/api/
+tests/
+data/          gitignored
+models/        gitignored
+outputs/       gitignored
+```
+
+## Roadmap
+
+Not implemented yet:
+
+- Phase 2: speed and wrong-way detection, using a road calibration and lane directions
+- Phase 3: fine-tune on local traffic so rickshaw and Qingqi are their own classes
+- Phase 4: events, API, and a dashboard
+- Phase 5: scaling and benchmarks on rented hardware
+
+## Privacy
+
+Debug frames and videos can show faces and number plates. Blur those before publishing any image or clip. Generated outputs stay in `outputs/`, which is gitignored.
+
+## License
+
+No license file is in the repository yet.

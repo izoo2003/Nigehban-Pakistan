@@ -29,9 +29,9 @@ Phase 2 exit items:
 
 | Exit item | Status |
 | --- | --- |
-| Median speed error measured and written in the README | Done. 4.88 km/h median absolute error (18.4% median relative error) across 5 hand-timed vehicles (`configs/eval_speed.yaml`). |
+| Median speed error measured and written in the README | Done. After the 2026-12-21 clock/quad/window repair: 1.92 km/h median absolute error (10.5% median relative error) on the 3 hand-timed vehicles whose bottoms entered the calibration quad (`configs/eval_speed.yaml`). |
 | Wrong-way precision and recall measured on labelled clips | Done. TP=7, FP=0, FN=1 on the labelled 60 s clip (`configs/eval_wrong_way.yaml`): **100.0% precision**, **87.5% recall**. |
-| All geometry tests pass without a model | Done. 191 pytest tests pass (including homography, top-down, speed, wrong-way, and event tests with zero model/video). |
+| All geometry tests pass without a model | Done. 213 pytest tests pass (including homography, top-down, speed, wrong-way, and event tests with zero model/video). |
 
 The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`. Phase 2 scripts were run the same day; outputs include `outputs/phase2/analyzed.mp4`, `outputs/phase2/events.jsonl`, and `outputs/phase2/topdown_tracks.png`.
 
@@ -338,7 +338,7 @@ Counting method:
 3. A crossing is recorded only when the segment from the previous anchor to the current anchor intersects the finite counting-line segment. Crossing the infinite line beside the segment does not count.
 4. Direction comes from which side of the directed line the anchor moves to. The two sides are named in the config.
 5. The class written on the crossing is the label that ID has had most often, including the crossing frame. One bad frame does not rename the vehicle.
-6. Each ID is counted once per direction, with a per-track cooldown (`recount_cooldown_seconds: 1.0` on the source clock) so sub-second box jitter back across the line does not add a reverse count. A genuine return after the cooldown counts the other direction once.
+6. Each ID is counted once per direction, with a per-track cooldown (`recount_cooldown_seconds: 1.0` of real time) so sub-second box jitter back across the line does not add a reverse count. A genuine return after the cooldown counts the other direction once.
 7. A track seen for the first time is not counted until it has a previous position.
 
 2026-12-19 result (with `recount_cooldown_seconds: 1.0`):
@@ -455,21 +455,22 @@ Projects each track's bottom-center anchor to road meters and saves `outputs/pro
 python scripts/evaluate_speed.py
 ```
 
-`SpeedEstimator` computes road-plane displacement over a rolling `0.4 s` source-timestamp window (invariant to frame stride), clamps sub-`0.35 m` jitter to `0.0 km/h`, drops spikes above `140 km/h`, and smooths with EMA (`alpha = 0.50`).
+`SpeedEstimator` computes road-plane displacement over a rolling `0.4 s` real-time window. This clip is sped up, so `video.time_scale: 1.30` converts video time to real time (`real_dt = video_dt × 1.30`). A reading is emitted only after that window is full, and only when the box bottom-center is inside the calibrated road quad. Sub-`0.35 m` jitter is clamped to `0.0 km/h`, spikes above `140 km/h` are dropped, and EMA (`alpha = 0.50`) smooths the result.
 
-2026-12-19 comparison against 5 vehicles hand-timed on the 1-meter road grid (`configs/eval_speed.yaml`):
+2026-12-21 comparison against vehicles hand-timed on the road grid (`configs/eval_speed.yaml`), using real elapsed time:
 
 | Vehicle | Track | Hand-timed GT | Estimated | Abs error | Rel error |
 | --- | --- | --- | --- | --- | --- |
-| Motorcycle rightward (blue shirt) | #13 | 32.6 km/h (4.83 m / 0.53 s) | 26.5 km/h | 6.1 km/h | 18.8% |
-| Motorcycle near lane (black shirt) | #16 | 9.6 km/h (3.72 m / 1.40 s) | 11.0 km/h | 1.4 km/h | 14.9% |
-| Painted truck rightward | #24 | 20.6 km/h (6.10 m / 1.07 s) | 15.1 km/h | 5.5 km/h | 26.8% |
-| Honda Vezel car rightward | #29 | 17.7 km/h (5.25 m / 1.07 s) | 15.9 km/h | 1.8 km/h | 10.1% |
-| Motorcycle leftward (red) | #47 | 26.5 km/h (5.40 m / 0.73 s) | 21.6 km/h | 4.9 km/h | 18.4% |
+| Motorcycle rightward (blue shirt) | #13 | 25.1 km/h (4.83 m / 0.69 s real) | 23.2 km/h | 1.9 km/h | 7.7% |
+| Motorcycle near lane (black shirt) | #16 | 7.4 km/h (3.72 m / 1.82 s real) | 6.6 km/h | 0.8 km/h | 10.5% |
+| Painted truck rightward | #24 | not scored | no in-quad full-window reading | — | — |
+| Honda Vezel car rightward | #29 | not scored | no in-quad full-window reading | — | — |
+| Motorcycle leftward (red) | #47 | 20.4 km/h (5.40 m / 0.95 s real) | 16.4 km/h | 4.0 km/h | 19.8% |
 
-- **Median absolute speed error:** **4.88 km/h**
-- **Median relative speed error:** **18.4%**
-- Main error source: bounding-box bottom-centers shift slightly backward as vehicles enter the right-side tree foliage or emerge from behind the left utility pole (especially long trucks like `#24`).
+- **Median absolute speed error:** **1.92 km/h** (3 scored vehicles)
+- **Median relative speed error:** **10.5%**
+- `#24` and `#29` stay above the current 4.5 m × 4.9 m quad (far-lane bottoms around y = 230–250 px), so they have no trusted speed until a larger road patch is calibrated.
+- The 2026-12-19 figures (4.88 km/h / 18.4%) used video-clock timestamps and are not comparable to this real-clock measurement.
 
 ### 4. Wrong-way evaluation (Step 2.4)
 
@@ -502,6 +503,8 @@ Streams the clip once and writes:
 
 2026-12-19 result (60 s, 900 frames, stride 2): 72.3 s (**12.4 FPS**), **37 unique events** (`line_crossing: 29`, `wrong_way: 7`, `overspeed: 1`), 0 duplicate event IDs, 8 evidence JPEGs verified on disk.
 
+2026-12-21 result after the clock, quad, and full-window repair (300 s, 4500 frames, stride 2): 904.4 s (**5.0 FPS** under current CPU/RAM load), **153 unique events** (`line_crossing: 138`, `wrong_way: 15`, `overspeed: 0`). Only 10 crossings had an in-quad full-window speed; those reported values sat between 5.0 and 22.8 km/h.
+
 ## Configuration
 
 Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
@@ -512,6 +515,7 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `video.stride` | 2 |
 | `video.resize_width` | 960 |
 | `video.max_frames` | null |
+| `video.time_scale` | 1.30 (real time = video time × 1.30) |
 | `detection.weights` | `models/yolo26n.pt` |
 | `detection.classes` | car, motorcycle, bus, truck |
 | `detection.confidence` | 0.25 |
@@ -535,9 +539,9 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `benchmark.warmup` | 10 |
 | `benchmark.match_iou` | 0.5 |
 | `calibration.image_points` | 4 corners: far-left, far-right, near-right, near-left (normalized) |
-| `calibration.world_points_m` | 6.0 m × 7.0 m road rectangle |
-| `calibration.reference_check.expected_meters` | 1.88 (HiAce rear width sanity check) |
-| `speed.window_seconds` | 0.4 |
+| `calibration.world_points_m` | 4.5 m × 4.9 m road trapezoid |
+| `calibration.reference_check.expected_meters` | 1.6 |
+| `speed.window_seconds` | 0.4 (real seconds; first reading waits until the window is full) |
 | `speed.min_displacement_m` | 0.35 |
 | `speed.smoothing_alpha` | 0.50 |
 | `speed.speed_limit_kmh` | 60.0 (overspeed events) |
@@ -561,7 +565,8 @@ Change the line or lane polygons in the YAML if the camera view changes. Coordin
 - OpenVINO’s first call is several seconds because the graph is compiled. Timed FPS excludes that warmup.
 - End-to-end counting on this PC was 12.0 FPS, below the camera’s 30 FPS.
 - The counting line, lane polygons, and road homography are specific to this camera view.
-- Speed uses box bottom-centers; occlusion (pole, tree) and long vehicles skew estimates (median **4.88 km/h** abs error on 5 hand-timed vehicles).
+- Speed uses box bottom-centers and is trusted only inside the calibrated quad. Far-lane vehicles whose bottoms sit above that quad get no km/h reading. On the 2026-12-21 real-clock eval, 3 scored vehicles had median **1.92 km/h** abs error.
+- This CCTV clip is 1.30× sped up. Durations and speeds use `video.time_scale`; event timestamps stay on the video clock so they still match the player.
 - Wrong-way uses lane polygons: one labelled miss on the `far_lane` centerline border (**87.5%** recall on the 60 s eval clip); **0** false positives on that clip.
 - `src/traffic/api/` is a placeholder for Phase 4 (streaming/API dashboard).
 

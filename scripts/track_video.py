@@ -113,7 +113,7 @@ def main() -> None:
         ):
             detections = detector.detect(frame.image)
             tracks = tracker.update(detections, frame.timestamp_s)
-            stats.update(tracks, frame.timestamp_s)
+            stats.update(tracks, frame.timestamp_s * config.video.time_scale)
             detections_total += len(detections)
             tracked_total += len(tracks)
 

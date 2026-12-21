@@ -71,6 +71,43 @@ def test_quick_reversal_within_cooldown_is_ignored() -> None:
     assert counter.totals() == {("car", "rightward"): 1}
 
 
+def test_cooldown_uses_real_elapsed_time_when_clip_is_sped_up() -> None:
+    counter = LineCounter(
+        START,
+        END,
+        "leftward",
+        "rightward",
+        recount_cooldown_seconds=1.0,
+        time_scale=1.30,
+    )
+    counter.update([_track(1, -30.0)], 0.0)
+    counter.update([_track(1, 30.0)], 1.0)
+    # 0.80 s of video is 1.04 s of real time, so the return is past the 1.0 s cooldown.
+    returned = counter.update([_track(1, -30.0)], 1.80)
+    assert [item.direction for item in returned] == ["leftward"]
+    assert returned[0].timestamp_s == 1.80
+
+
+def test_cooldown_still_blocks_short_video_rebounds_after_time_scale() -> None:
+    counter = LineCounter(
+        START,
+        END,
+        "leftward",
+        "rightward",
+        recount_cooldown_seconds=1.0,
+        time_scale=1.30,
+    )
+    counter.update([_track(1, -30.0)], 0.0)
+    counter.update([_track(1, 30.0)], 1.0)
+    # 0.40 s of video is 0.52 s of real time, still inside the 1.0 s cooldown.
+    assert counter.update([_track(1, -30.0)], 1.40) == []
+
+
+def test_negative_time_scale_is_rejected() -> None:
+    with pytest.raises(ValueError, match="time_scale"):
+        LineCounter(START, END, "leftward", "rightward", time_scale=0.0)
+
+
 def test_return_crossing_at_or_after_cooldown_counts_once() -> None:
     counter = LineCounter(START, END, "leftward", "rightward", recount_cooldown_seconds=1.0)
     counter.update([_track(1, -30.0)], 0.0)

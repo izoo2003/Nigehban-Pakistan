@@ -17,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from traffic.analytics.homography import Homography
+from traffic.analytics.line import anchor
 from traffic.analytics.speed import SpeedEstimator
 from traffic.config import load_config
 from traffic.detection.detector import Detector
@@ -35,9 +36,9 @@ class HandTimedVehicle:
     exit_s: float
     distance_m: float
 
-    @property
-    def ground_truth_kmh(self) -> float:
-        return (self.distance_m / (self.exit_s - self.entry_s)) * 3.6
+    def ground_truth_kmh(self, time_scale: float = 1.0) -> float:
+        real_dt_s = (self.exit_s - self.entry_s) * time_scale
+        return (self.distance_m / real_dt_s) * 3.6
 
 
 def parse_args() -> argparse.Namespace:
@@ -98,12 +99,14 @@ def main() -> None:
         config.detection.device,
     )
     tracker = VehicleTracker(config.tracking, processed_fps)
+    time_scale = config.video.time_scale
     estimator = SpeedEstimator(
         window_seconds=config.speed.window_seconds,
         min_samples=config.speed.min_samples,
         min_displacement_m=config.speed.min_displacement_m,
         max_plausible_kmh=config.speed.max_plausible_kmh,
         smoothing_alpha=config.speed.smoothing_alpha,
+        time_scale=time_scale,
     )
 
     readings_by_track: dict[int, list[tuple[float, float]]] = defaultdict(list)
@@ -111,7 +114,13 @@ def main() -> None:
         config.video.path, config.video.stride, config.video.resize_width, max_frames
     ):
         tracks = tracker.update(detector.detect(frame.image), frame.timestamp_s)
-        projected = {t.track_id: homography.project_box(t.detection.xyxy) for t in tracks}
+        projected = {}
+        for track in tracks:
+            pix = anchor(track.detection.xyxy)
+            if homography.contains_image_point(pix):
+                projected[track.track_id] = homography.image_to_world(pix)
+            else:
+                estimator.drop_track(track.track_id)
         for tid, reading in estimator.update(projected, frame.timestamp_s).items():
             readings_by_track[tid].append((frame.timestamp_s, reading.speed_kmh))
 
@@ -124,21 +133,26 @@ def main() -> None:
             if (case.entry_s - 0.2) <= t <= (case.exit_s + 0.5)
         ]
         if not window_vals:
-            logger.warning("Track #%d (%s): no speed readings found", case.track_id, case.label)
+            logger.warning(
+                "Track #%d (%s): no in-quad full-window speed readings found",
+                case.track_id,
+                case.label,
+            )
             continue
         est_kmh = float(median(window_vals))
-        gt_kmh = case.ground_truth_kmh
+        gt_kmh = case.ground_truth_kmh(time_scale)
         abs_err = abs(est_kmh - gt_kmh)
         rel_err = (abs_err / gt_kmh) * 100.0
         abs_errors.append(abs_err)
         rel_errors.append(rel_err)
+        video_dt = case.exit_s - case.entry_s
         logger.info(
-            "%-28s #%2d | GT %5.1f km/h (%.2fm / %.2fs) | Est %5.1f km/h | err %4.1f km/h (%4.1f%%)",
+            "%-28s #%2d | GT %5.1f km/h (%.2fm / %.2fs real) | Est %5.1f km/h | err %4.1f km/h (%4.1f%%)",
             case.label,
             case.track_id,
             gt_kmh,
             case.distance_m,
-            case.exit_s - case.entry_s,
+            video_dt * time_scale,
             est_kmh,
             abs_err,
             rel_err,

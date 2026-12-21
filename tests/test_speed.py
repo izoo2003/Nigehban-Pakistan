@@ -12,6 +12,7 @@ def _simulate_constant_velocity(
     stride: int,
     source_fps: float = 30.0,
     duration_s: float = 2.0,
+    time_scale: float = 1.0,
 ) -> list[float]:
     """Feed a synthetic track moving at `speed_kmh` along +X at a given frame stride."""
     estimator = SpeedEstimator(
@@ -20,12 +21,14 @@ def _simulate_constant_velocity(
         min_displacement_m=0.3,
         max_plausible_kmh=140.0,
         smoothing_alpha=1.0,  # unsmoothed to verify exact velocity formula
+        time_scale=time_scale,
     )
     speed_mps = speed_kmh / 3.6
     readings: list[float] = []
     total_frames = int(duration_s * source_fps)
     for frame_idx in range(0, total_frames + 1, stride):
         t = frame_idx / source_fps
+        # Positions advance on the video clock; time_scale converts that to real time.
         x = speed_mps * t
         out = estimator.update({1: (x, 2.0)}, t)
         if 1 in out:
@@ -41,6 +44,59 @@ def test_constant_velocity_is_invariant_to_frame_stride(stride: int) -> None:
         assert value == pytest.approx(36.0, rel=1e-3)
 
 
+def test_time_scale_converts_video_clock_speed_to_real_kmh() -> None:
+    # 36 km/h on the video clock is 36/1.30 km/h after a 1.30x sped-up clip.
+    readings = _simulate_constant_velocity(36.0, stride=1, time_scale=1.30)
+    assert readings, "expected speed readings after the window fills"
+    for value in readings:
+        assert value == pytest.approx(36.0 / 1.30, rel=1e-3)
+
+
+def test_no_reading_until_the_speed_window_is_full() -> None:
+    estimator = SpeedEstimator(
+        window_seconds=0.4,
+        min_samples=3,
+        min_displacement_m=0.1,
+        smoothing_alpha=1.0,
+    )
+    # Stride-2 style samples every 1/15 s: three samples span only ~0.13 s.
+    early: list[float] = []
+    for i in range(3):
+        t = i / 15.0
+        out = estimator.update({1: (10.0 * t, 0.0)}, t)
+        early.extend(reading.speed_kmh for reading in out.values())
+    assert early == []
+
+    filled = None
+    for i in range(3, 8):
+        t = i / 15.0
+        out = estimator.update({1: (10.0 * t, 0.0)}, t)
+        if 1 in out:
+            filled = out[1]
+            break
+    assert filled is not None
+    assert filled.dt_s == pytest.approx(0.4, abs=1e-6)
+    assert filled.speed_kmh == pytest.approx(36.0, rel=1e-3)
+
+
+def test_drop_track_clears_history_so_reentry_waits_for_a_full_window() -> None:
+    estimator = SpeedEstimator(
+        window_seconds=0.4,
+        min_samples=3,
+        min_displacement_m=0.1,
+        smoothing_alpha=1.0,
+    )
+    for i in range(8):
+        t = i / 15.0
+        estimator.update({1: (10.0 * t, 0.0)}, t)
+    assert estimator.track_median_kmh(1) is not None
+
+    estimator.drop_track(1)
+    assert estimator.track_median_kmh(1) is None
+    out = estimator.update({1: (10.0, 0.0)}, 8 / 15.0)
+    assert out == {}
+
+
 def test_stationary_jittering_vehicle_reports_zero_kmh() -> None:
     estimator = SpeedEstimator(
         window_seconds=0.8,
@@ -48,11 +104,21 @@ def test_stationary_jittering_vehicle_reports_zero_kmh() -> None:
         min_displacement_m=0.5,
         smoothing_alpha=0.5,
     )
-    jitter = [(3.0, 2.0), (3.08, 2.04), (2.96, 1.98), (3.05, 2.02), (3.01, 1.99)]
+    jitter = [
+        (3.0, 2.0),
+        (3.08, 2.04),
+        (2.96, 1.98),
+        (3.05, 2.02),
+        (3.01, 1.99),
+        (3.04, 2.01),
+    ]
+    reported = False
     for idx, pt in enumerate(jitter):
         out = estimator.update({7: pt}, idx * 0.2)
         if 7 in out:
+            reported = True
             assert out[7].speed_kmh == 0.0
+    assert reported
     assert estimator.track_median_kmh(7) == 0.0
 
 
@@ -64,14 +130,14 @@ def test_implausible_teleport_spike_is_rejected() -> None:
         max_plausible_kmh=120.0,
         smoothing_alpha=0.5,
     )
-    # 10 m/s = 36 km/h for 4 frames
-    for i in range(4):
+    # 10 m/s = 36 km/h until the 0.5 s window is full.
+    for i in range(6):
         estimator.update({1: (i * 1.0, 0.0)}, i * 0.1)
     before = estimator.track_median_kmh(1)
     assert before == pytest.approx(36.0, abs=0.5)
 
     # Sudden 50 m jump in 0.1 s (~1800 km/h): must be rejected without corrupting smoothed speed.
-    out = estimator.update({1: (53.0, 0.0)}, 0.4)
+    out = estimator.update({1: (55.0, 0.0)}, 0.6)
     assert 1 in out
     assert out[1].speed_kmh == pytest.approx(36.0, abs=0.5)
 
@@ -116,6 +182,8 @@ def test_duplicate_or_non_increasing_timestamps_are_ignored() -> None:
         {"max_plausible_kmh": 0.0},
         {"smoothing_alpha": 0.0},
         {"smoothing_alpha": 1.2},
+        {"time_scale": 0.0},
+        {"time_scale": -1.3},
     ],
 )
 def test_invalid_parameters_are_rejected(kwargs: dict[str, float]) -> None:

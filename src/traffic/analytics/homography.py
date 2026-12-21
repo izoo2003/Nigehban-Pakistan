@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from traffic.analytics.line import Point, anchor, side, to_pixels
+from traffic.analytics.wrong_way import point_in_polygon
 
 _MIN_DETERMINANT = 1e-10
 _MIN_TRIANGLE_AREA = 1e-6
@@ -82,6 +83,10 @@ class Homography:
     @property
     def matrix(self) -> NDArray[np.float64]:
         return self._matrix.copy()
+
+    def contains_image_point(self, point: Point) -> bool:
+        """True when `point` lies inside or on the calibrated image quad."""
+        return point_in_polygon(point, self._image_points)
 
     def image_to_world(self, point: Point) -> Point:
         """Map one image pixel `(x, y)` to road coordinates `(x_m, y_m)`."""

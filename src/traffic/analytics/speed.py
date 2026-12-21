@@ -11,6 +11,7 @@ from statistics import median
 from traffic.analytics.line import Point
 
 _MPS_TO_KMH = 3.6
+_WINDOW_EPS_S = 1e-6
 
 
 @dataclass(frozen=True)
@@ -33,12 +34,15 @@ class _TrackSpeedState:
 
 
 class SpeedEstimator:
-    """Estimates per-track speed over a rolling source-clock time window.
+    """Estimates per-track speed over a rolling real-time window.
 
-    Using source timestamps means frame skipping (stride 1, 2, 3...) does not
-    distort the measured speed. Displacements below `min_displacement_m` over
-    the window are treated as stationary jitter (0.0 km/h), and implausible
-    spikes above `max_plausible_kmh` (e.g. an ID switch) are rejected.
+    Source timestamps are multiplied by `time_scale` so a sped-up clip is
+    measured on the real clock (`real_time = video_time * time_scale`). Frame
+    skipping (stride 1, 2, 3...) still does not distort speed. A reading is
+    emitted only after the window is full. Displacements below
+    `min_displacement_m` over the window are treated as stationary jitter
+    (0.0 km/h), and implausible spikes above `max_plausible_kmh` (e.g. an ID
+    switch) are rejected.
     """
 
     def __init__(
@@ -48,6 +52,7 @@ class SpeedEstimator:
         min_displacement_m: float = 0.5,
         max_plausible_kmh: float = 140.0,
         smoothing_alpha: float = 0.35,
+        time_scale: float = 1.0,
     ) -> None:
         if window_seconds <= 0:
             raise ValueError(f"window_seconds must be > 0, got {window_seconds!r}")
@@ -59,12 +64,15 @@ class SpeedEstimator:
             raise ValueError(f"max_plausible_kmh must be > 0, got {max_plausible_kmh!r}")
         if not 0 < smoothing_alpha <= 1:
             raise ValueError(f"smoothing_alpha must be in (0, 1], got {smoothing_alpha!r}")
+        if time_scale <= 0:
+            raise ValueError(f"time_scale must be > 0, got {time_scale!r}")
 
         self._window_seconds = float(window_seconds)
         self._min_samples = int(min_samples)
         self._min_displacement_m = float(min_displacement_m)
         self._max_plausible_kmh = float(max_plausible_kmh)
         self._alpha = float(smoothing_alpha)
+        self._time_scale = float(time_scale)
         self._states: dict[int, _TrackSpeedState] = {}
 
     def update(
@@ -76,13 +84,14 @@ class SpeedEstimator:
         non-spike speed estimate on this frame.
         """
         readings: dict[int, SpeedReading] = {}
-        cutoff = timestamp_s - self._window_seconds
+        real_now = float(timestamp_s) * self._time_scale
+        cutoff = real_now - self._window_seconds
 
         for track_id, world_point in projected_tracks.items():
             state = self._states.setdefault(track_id, _TrackSpeedState())
-            if state.samples and timestamp_s <= state.samples[-1][0]:
+            if state.samples and real_now <= state.samples[-1][0]:
                 continue
-            state.samples.append((float(timestamp_s), world_point))
+            state.samples.append((real_now, world_point))
 
             # Keep one anchor sample at or just before the window start so dt stays near window_seconds.
             while len(state.samples) >= 2 and state.samples[1][0] <= cutoff:
@@ -92,8 +101,10 @@ class SpeedEstimator:
                 continue
 
             t0, p0 = state.samples[0]
-            dt = timestamp_s - t0
+            dt = real_now - t0
             if dt <= 0:
+                continue
+            if dt + _WINDOW_EPS_S < self._window_seconds:
                 continue
 
             dist_m = math.hypot(world_point[0] - p0[0], world_point[1] - p0[1])
@@ -131,6 +142,10 @@ class SpeedEstimator:
             )
 
         return readings
+
+    def drop_track(self, track_id: int) -> None:
+        """Forget a track's speed samples, for example after it leaves the calibrated road."""
+        self._states.pop(track_id, None)
 
     def track_median_kmh(self, track_id: int) -> float | None:
         """Median smoothed speed observed for a track over its lifetime."""

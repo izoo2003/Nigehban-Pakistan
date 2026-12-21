@@ -52,6 +52,7 @@ class LineCounter:
         positive_direction: str,
         negative_direction: str,
         recount_cooldown_seconds: float = 0.0,
+        time_scale: float = 1.0,
     ) -> None:
         if start == end:
             raise ValueError("counting line needs two different points")
@@ -59,11 +60,14 @@ class LineCounter:
             raise ValueError(
                 f"recount_cooldown_seconds must be >= 0, got {recount_cooldown_seconds!r}"
             )
+        if time_scale <= 0:
+            raise ValueError(f"time_scale must be > 0, got {time_scale!r}")
         self._start = start
         self._end = end
         self._positive = positive_direction
         self._negative = negative_direction
         self._recount_cooldown_seconds = float(recount_cooldown_seconds)
+        self._time_scale = float(time_scale)
         self._memory: dict[int, _Memory] = {}
         self.crossings: list[Crossing] = []
 
@@ -85,11 +89,10 @@ class LineCounter:
             direction = self._direction(previous, point)
             if direction is None or direction in memory.counted:
                 continue
-            if (
-                memory.last_crossing_s is not None
-                and timestamp_s - memory.last_crossing_s < self._recount_cooldown_seconds
-            ):
-                continue
+            if memory.last_crossing_s is not None:
+                elapsed_real_s = (timestamp_s - memory.last_crossing_s) * self._time_scale
+                if elapsed_real_s < self._recount_cooldown_seconds:
+                    continue
             memory.counted.add(direction)
             memory.last_crossing_s = timestamp_s
             crossing = Crossing(

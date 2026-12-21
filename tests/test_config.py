@@ -112,6 +112,7 @@ def test_valid_config_loads(tmp_path: Path) -> None:
     assert config.video.stride == 2
     assert config.video.resize_width == 960
     assert config.video.max_frames is None
+    assert config.video.time_scale == 1.0
     assert config.detection.weights == Path("models/yolo26n.pt")
     assert config.detection.classes == ("car", "motorcycle", "bus", "truck")
     assert config.detection.confidence == 0.25
@@ -227,6 +228,15 @@ def test_optional_video_values_default(tmp_path: Path) -> None:
     config = load_config(_write(tmp_path, data))
     assert config.video.stride == 1
     assert config.video.resize_width is None
+    assert config.video.time_scale == 1.0
+
+
+@pytest.mark.parametrize("time_scale", [0, -1.3, "fast", True])
+def test_invalid_time_scale_is_rejected(tmp_path: Path, time_scale: Any) -> None:
+    data = _base()
+    data["video"]["time_scale"] = time_scale
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
 
 
 @pytest.mark.parametrize("stride", [0, -1, 1.5, True])
@@ -469,5 +479,6 @@ def test_repo_config_loads() -> None:
     assert config.counting.positive_direction == "leftward"
     assert config.counting.negative_direction == "rightward"
     assert config.counting.recount_cooldown_seconds == 1.0
+    assert config.video.time_scale == 1.30
     assert len(config.calibration.image_points) == 4
     assert len(config.wrong_way.lanes) == 2

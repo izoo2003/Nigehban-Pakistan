@@ -122,12 +122,14 @@ def main() -> None:
         detection.device,
     )
     tracker = VehicleTracker(config.tracking, processed_fps)
+    time_scale = config.video.time_scale
     counter = LineCounter(
         start,
         end,
         counting.positive_direction,
         counting.negative_direction,
         counting.recount_cooldown_seconds,
+        time_scale=time_scale,
     )
 
     writer: cv2.VideoWriter | None = None

@@ -1,148 +1,123 @@
 video:
   path: data/traffic stable.mp4
-  # Keep 1 frame, then skip (stride - 1). 1 keeps every frame.
   stride: 2
-  # Output width in pixels; height follows the aspect ratio. null keeps the source size.
   resize_width: 960
-  # Stop after this many kept frames. null reads the whole clip.
   max_frames: null
-
+  time_scale: 1.30
 detection:
   weights: models/yolo26n.pt
-  # Names must match the model's own labels (COCO for the pretrained model).
-  classes: [car, motorcycle, bus, truck]
-  # Detections below this confidence are discarded.
+  classes:
+  - car
+  - motorcycle
+  - bus
+  - truck
   confidence: 0.25
-  # Model input size; frames are letterboxed to this before inference.
   imgsz: 640
   device: cpu
-
 tracking:
-  # Boxes at or above this are matched to tracks first; boxes between
-  # detection.confidence and this only extend existing tracks (ByteTrack's second pass).
   high_confidence: 0.4
-  # Unmatched first-pass boxes at or above this start new tracks. Must be
-  # >= high_confidence: only first-pass boxes can start a track.
   activation_confidence: 0.4
-  # Minimum IoU between a predicted track box and a detection to link them.
   match_iou: 0.1
-  # A track must be seen on this many consecutive processed frames before it gets an ID.
   min_consecutive_frames: 2
-  # Keep a lost track alive this long before dropping its ID.
   lost_track_seconds: 2.0
-  # Tracks shorter than this are reported as likely fragments (broken IDs).
   short_track_seconds: 1.0
-
 debug:
   detections_dir: outputs/detections
   sample_frames: 10
   tracking_video: outputs/tracking/tracked.mp4
-  # Seconds of video to process for the tracking video, from the start. null runs
-  # the whole clip. Seconds (not frames) so runs at different strides cover the same span.
   tracking_max_seconds: 120
-
 counting:
-  # Fractions of the frame, so a resize does not move the line. start is the far
-  # side of the road, end is the near side, across the open asphalt between the
-  # pole and the tree. The positive side is left of this directed line.
   line:
-    start: [0.55, 0.38]
-    end: [0.45, 0.88]
-  # Names for the two ways across the line. positive: from the right side to the
-  # left (leftward). negative: from the left side to the right (rightward).
+    start:
+    - 0.55
+    - 0.38
+    end:
+    - 0.45
+    - 0.88
   directions:
     positive: leftward
     negative: rightward
-  # Minimum source seconds after a track crosses before it can count the other
-  # direction, suppressing sub-second box jitter back across the line.
   recount_cooldown_seconds: 1.0
-  # Seconds of video to count, from the start. null runs the whole clip.
   max_seconds: 60
   output_video: outputs/counting/counted.mp4
-
 benchmark:
-  # Each entry is loaded with the detection settings above. A *_openvino_model
-  # folder runs on OpenVINO; a .pt file runs on PyTorch. The first is the reference.
-  models: [models/yolo26n.pt, models/yolo26n_openvino_model]
-  # Timed frames per model.
+  models:
+  - models/yolo26n.pt
+  - models/yolo26n_openvino_model
   frames: 200
-  # Untimed first calls per model (model load, graph compile, caches).
   warmup: 10
-  # Two boxes of the same class count as the same detection at or above this IoU.
   match_iou: 0.5
-
 calibration:
-  # Four road-plane corners as fractions of the frame [x, y], ordered:
-  # far-left, far-right, near-right, near-left across the two-lane asphalt.
-  # Re-calibrate interactively anytime with: python scripts/calibrate_road.py --save
   image_points:
-    - [0.33, 0.41]
-    - [0.65, 0.43]
-    - [0.80, 0.83]
-    - [0.20, 0.79]
-  # Real-world coordinates (meters) matching image_points above:
-  # X runs rightward along the road (6.0 m span), Y runs far-to-near across both lanes (7.0 m).
+  - - 0.4021
+    - 0.4981
+  - - 0.675
+    - 0.5019
+  - - 0.7833
+    - 0.8889
+  - - 0.2542
+    - 0.8
   world_points_m:
-    - [0.0, 0.0]
-    - [6.0, 0.0]
-    - [6.0, 7.0]
-    - [0.0, 7.0]
-  # Known-distance sanity check on frame 0: rear width of the parked Toyota HiAce (~1.88 m).
+  - - 0.0
+    - 0.0
+  - - 4.5
+    - 0.0
+  - - 4.5
+    - 4.9
+  - - 0.0
+    - 4.9
   reference_check:
-    start: [0.576, 0.385]
-    end: [0.662, 0.388]
-    expected_meters: 1.88
+    start:
+    - 0.5583
+    - 0.7407
+    end:
+    - 0.4354
+    - 0.8907
+    expected_meters: 1.6
   debug_image: outputs/calibration/calibration_check.jpg
-
 speed:
-  # Source-clock window used to measure each track's road-plane displacement.
-  # Kept short (0.4 s = ~6 frames at 15 FPS) because vehicles cross the open
-  # pole-to-tree span in 0.5-1.5 s.
   window_seconds: 0.4
-  # Minimum observations of a track before reporting a speed.
   min_samples: 3
-  # Displacements below this (meters over the window) clamp to 0.0 km/h (stationary noise floor).
   min_displacement_m: 0.35
-  # Ignore single-step speed spikes above this (ID switch or box jump artifacts).
   max_plausible_kmh: 140.0
-  # Exponential moving average weight for the newest reading (0 < alpha <= 1).
   smoothing_alpha: 0.5
-  # Optional speed limit (km/h) for overspeed events; null disables overspeed events.
   speed_limit_kmh: 60.0
-
 wrong_way:
-  # Lane polygons as normalized [x, y] frame fractions; allowed_direction is a road-meter
-  # vector ([1, 0] = rightward along +X, [-1, 0] = leftward along -X).
-  # Left-hand traffic (Pakistan): far lane flows rightward, near lane flows leftward.
   lanes:
-    - name: far_lane
-      polygon:
-        - [0.04, 0.385]
-        - [0.88, 0.405]
-        - [0.88, 0.465]
-        - [0.04, 0.445]
-      allowed_direction: [1.0, 0.0]
-    - name: near_lane
-      polygon:
-        - [0.04, 0.465]
-        - [0.88, 0.485]
-        - [0.88, 0.880]
-        - [0.04, 0.800]
-      allowed_direction: [-1.0, 0.0]
-  # Consecutive moving frames opposing the lane direction before flagging wrong-way.
+  - name: far_lane
+    polygon:
+    - - 0.04
+      - 0.385
+    - - 0.88
+      - 0.405
+    - - 0.88
+      - 0.465
+    - - 0.04
+      - 0.445
+    allowed_direction:
+    - 1.0
+    - 0.0
+  - name: near_lane
+    polygon:
+    - - 0.04
+      - 0.465
+    - - 0.88
+      - 0.485
+    - - 0.88
+      - 0.88
+    - - 0.04
+      - 0.8
+    allowed_direction:
+    - -1.0
+    - 0.0
   min_consecutive_frames: 5
-  # Per-frame road steps below this (meters) are treated as stationary/jitter and ignored.
   min_step_m: 0.15
-  # Total opposing travel (meters) required across the streak before raising an alert.
   min_total_distance_m: 1.5
-  # Cosine similarity threshold against allowed_direction (<= -0.5 means >= 120 deg off).
   opposing_cos_threshold: -0.5
-
 events:
   jsonl_path: outputs/phase2/events.jsonl
   evidence_dir: outputs/phase2/evidence
   save_evidence: true
   output_video: outputs/phase2/analyzed.mp4
   topdown_image: outputs/phase2/topdown_tracks.png
-  # Seconds of video for end-to-end Phase 2 analysis; null processes the whole clip.
   max_seconds: 60

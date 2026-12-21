@@ -1,6 +1,8 @@
 # Five vehicles hand-timed on data/traffic stable.mp4 (0-60 s) against the
-# calibrated 1-meter road grid (x = 0..6 m) by inspecting entry and exit frames.
-# Ground-truth speed = (distance_m / (exit_s - entry_s)) * 3.6.
+# calibrated 1-meter road grid by inspecting entry and exit frames.
+# entry_s and exit_s are video-clock times. Real elapsed time is
+# (exit_s - entry_s) * video.time_scale. Ground-truth speed =
+# (distance_m / real_dt) * 3.6.
 vehicles:
   - label: "motorcycle rightward (blue shirt)"
     track_id: 13

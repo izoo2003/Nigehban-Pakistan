@@ -150,12 +150,14 @@ def main() -> None:
         config.detection.device,
     )
     tracker = VehicleTracker(config.tracking, processed_fps)
+    time_scale = config.video.time_scale
     counter = LineCounter(
         line_start,
         line_end,
         config.counting.positive_direction,
         config.counting.negative_direction,
         config.counting.recount_cooldown_seconds,
+        time_scale=time_scale,
     )
     speed_estimator = SpeedEstimator(
         window_seconds=config.speed.window_seconds,
@@ -163,6 +165,7 @@ def main() -> None:
         min_displacement_m=config.speed.min_displacement_m,
         max_plausible_kmh=config.speed.max_plausible_kmh,
         smoothing_alpha=config.speed.smoothing_alpha,
+        time_scale=time_scale,
     )
     wrong_way = WrongWayDetector(
         pixel_lanes,
@@ -204,7 +207,6 @@ def main() -> None:
                 for track in tracks:
                     pix_anchor = anchor(track.detection.xyxy)
                     world_pt = homography.image_to_world(pix_anchor)
-                    projected[track.track_id] = world_pt
                     trajectories[track.track_id].append(world_pt)
                     track_classes[track.track_id][track.detection.class_name] += 1
                     observations.append(
@@ -215,6 +217,10 @@ def main() -> None:
                             motion_point=world_pt,
                         )
                     )
+                    if homography.contains_image_point(pix_anchor):
+                        projected[track.track_id] = world_pt
+                    else:
+                        speed_estimator.drop_track(track.track_id)
 
                 speeds = speed_estimator.update(projected, frame.timestamp_s)
                 alerts = wrong_way.update(observations, frame.timestamp_s)

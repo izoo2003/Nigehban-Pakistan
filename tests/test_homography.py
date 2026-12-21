@@ -81,6 +81,15 @@ def test_collinear_or_bad_point_counts_are_rejected() -> None:
         _trapezoid_homography().verify_distance((300.0, 200.0), (600.0, 200.0), 0.0)
 
 
+def test_contains_image_point_inside_outside_and_on_edge() -> None:
+    homography = _trapezoid_homography()
+    assert homography.contains_image_point((450.0, 350.0))
+    assert homography.contains_image_point((300.0, 200.0))  # far-left corner
+    assert homography.contains_image_point((450.0, 200.0))  # midpoint of far edge
+    assert not homography.contains_image_point((450.0, 180.0))  # above the far edge
+    assert not homography.contains_image_point((50.0, 350.0))  # left of the quad
+
+
 def test_draw_calibration_overlay_does_not_mutate_input() -> None:
     homography = _trapezoid_homography()
     image: NDArray[np.uint8] = np.zeros((540, 960, 3), dtype=np.uint8)

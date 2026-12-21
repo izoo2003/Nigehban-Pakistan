@@ -20,6 +20,7 @@ class VideoConfig:
     stride: int
     resize_width: int | None
     max_frames: int | None
+    time_scale: float
 
 
 @dataclass(frozen=True)
@@ -196,6 +197,7 @@ def _parse_video(video: dict[str, Any]) -> VideoConfig:
         stride=_positive_int(video, "video", "stride", default=1),
         resize_width=_optional_positive_int(video, "video", "resize_width"),
         max_frames=_optional_positive_int(video, "video", "max_frames"),
+        time_scale=_positive_float(video, "video", "time_scale", 1.0),
     )
 
 

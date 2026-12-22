@@ -131,6 +131,7 @@ class WrongWayConfig:
     min_step_m: float
     min_total_distance_m: float
     opposing_cos_threshold: float
+    road_type: str
 
 
 @dataclass(frozen=True)
@@ -445,6 +446,13 @@ def _parse_wrong_way(wrong_way: dict[str, Any]) -> WrongWayConfig:
             f"got {cos_threshold!r}"
         )
 
+    road_type = wrong_way.get("road_type", "one_way")
+    if road_type not in {"one_way", "two_way"}:
+        raise ConfigError(
+            "wrong_way.road_type must be 'one_way' or 'two_way', "
+            f"got {road_type!r}"
+        )
+
     return WrongWayConfig(
         lanes=tuple(lanes),
         min_consecutive_frames=_positive_int(
@@ -455,6 +463,7 @@ def _parse_wrong_way(wrong_way: dict[str, Any]) -> WrongWayConfig:
             wrong_way, "wrong_way", "min_total_distance_m", 1.5
         ),
         opposing_cos_threshold=float(cos_threshold),
+        road_type=str(road_type),
     )
 
 

@@ -140,6 +140,9 @@ def main() -> None:
         height,
     )
     pixel_lanes, topdown_lanes, arrows_px = build_lanes(config, homography, width, height)
+    two_way = config.wrong_way.road_type == "two_way"
+    if two_way:
+        arrows_px = None
 
     weights = args.weights if args.weights is not None else config.detection.weights
     detector = Detector(
@@ -193,6 +196,7 @@ def main() -> None:
         max_frames or "all",
         config.events.jsonl_path,
     )
+    logger.info("Road type: %s", config.wrong_way.road_type)
 
     with JsonlEventWriter(config.events.jsonl_path, overwrite=True) as jsonl_writer:
         try:
@@ -223,7 +227,11 @@ def main() -> None:
                         speed_estimator.drop_track(track.track_id)
 
                 speeds = speed_estimator.update(projected, frame.timestamp_s)
-                alerts = wrong_way.update(observations, frame.timestamp_s)
+                alerts = (
+                    []
+                    if two_way
+                    else wrong_way.update(observations, frame.timestamp_s)
+                )
 
                 canvas = draw_lanes(frame.image, pixel_lanes, arrows_px)
                 canvas = draw_phase2_tracks(

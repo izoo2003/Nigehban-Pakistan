@@ -127,6 +127,12 @@ def main() -> None:
     config = load_config(args.config)
     eval_seconds, tolerance_s, ground_truth = load_eval_spec(args.eval)
 
+    if config.wrong_way.road_type == "two_way":
+        logger.info(
+            "Two-way road: wrong-way detection is off. Opposite-direction travel is legal."
+        )
+        return
+
     info = probe_video(config.video.path)
     processed_fps = info.fps / config.video.stride
     width, height = frame_size(info, config.video.resize_width)

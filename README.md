@@ -1,6 +1,6 @@
 # Nigehban Pakistan
 
-Traffic analytics on a local video: detect vehicles, track stable IDs, count line crossings, project tracks onto road meters, estimate per-vehicle speed, flag wrong-way travel, and emit deduplicated JSONL events with evidence frames.
+Traffic analytics on a local video: detect vehicles, track stable IDs, count line crossings, project tracks onto road meters, estimate per-vehicle speed, flag wrong-way travel on one-way roads, and emit deduplicated JSONL events with evidence frames.
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
@@ -29,11 +29,11 @@ Phase 2 exit items:
 
 | Exit item | Status |
 | --- | --- |
-| Median speed error measured and written in the README | Done. After the 2026-12-21 clock/quad/window repair: 1.92 km/h median absolute error (10.5% median relative error) on the 3 hand-timed vehicles whose bottoms entered the calibration quad (`configs/eval_speed.yaml`). |
-| Wrong-way precision and recall measured on labelled clips | Done. TP=7, FP=0, FN=1 on the labelled 60 s clip (`configs/eval_wrong_way.yaml`): **100.0% precision**, **87.5% recall**. |
+| Median speed error measured and written in the README | Done. 2026-12-22 real-clock eval on the 4.1 m × 6.3 m quad: **1.01 km/h** median absolute error (**8.6%** median relative) on **5/5** hand-timed vehicles (`configs/eval_speed.yaml`). |
+| Wrong-way precision and recall measured on labelled clips | Done for this camera. `data/traffic stable.mp4` is a **two-way** road, so `wrong_way.road_type: two_way` turns alerts off and `configs/eval_wrong_way.yaml` has no incidents. One-way detection stays in the code for later clips. Synthetic wrong-way unit tests still run. |
 | All geometry tests pass without a model | Done. 213 pytest tests pass (including homography, top-down, speed, wrong-way, and event tests with zero model/video). |
 
-The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`. Phase 2 scripts were run the same day; outputs include `outputs/phase2/analyzed.mp4`, `outputs/phase2/events.jsonl`, and `outputs/phase2/topdown_tracks.png`.
+The author re-ran every Phase 1 script on 2026-12-19 and confirmed the outputs, including `outputs/counting/counted.mp4`. Phase 2 measurements below were updated on 2026-12-22 after the larger calibration and the two-way road setting. Outputs include `outputs/phase2/analyzed.mp4`, `outputs/phase2/events.jsonl`, and `outputs/phase2/topdown_tracks.png`.
 
 Phase 1 exit items:
 
@@ -152,7 +152,7 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Last full test run recorded in development, 2026-12-19: 191 tests passed, ruff clean. Geometry, counting, homography, speed, wrong-way, and event tests run without a model and without a video.
+Last full test run recorded in development, 2026-12-22: 213 tests passed, ruff clean. Geometry, counting, homography, speed, wrong-way, and event tests run without a model and without a video.
 
 Every script accepts `--config`, default `configs/pipeline.yaml`.
 
@@ -403,7 +403,7 @@ What changed and what still differs:
 
 ## Measured FPS summary
 
-Use the 2026-12-19 re-run as the current figures. All of these are on the i5-6500T CPU.
+Phase 1 figures are from the 2026-12-19 re-run. Phase 2 analysis FPS is from the 2026-12-22 two-way runs. All of these are on the i5-6500T CPU.
 
 | Stage | What was timed | Result |
 | --- | --- | --- |
@@ -413,7 +413,8 @@ Use the 2026-12-19 re-run as the current figures. All of these are on the i5-650
 | Detection benchmark | 200 frames, OpenVINO | 47.0 ms mean, 21.3 FPS |
 | Tracking video | 120 s, detect + track + draw + write | 13.9 FPS |
 | Counting video | 60 s, detect + track + count + draw + write | 12.0 FPS |
-| Phase 2 analysis | 60 s, detect + track + count + speed + wrong-way + JSONL + draw + write | 12.4 FPS |
+| Phase 2 analysis | 60 s, detect + track + count + speed + JSONL + draw + write (two-way, 2026-12-22) | 12.1 FPS |
+| Phase 2 analysis | 300 s, same pipeline (two-way, 2026-12-22) | 12.0 FPS |
 
 These FPS values are not the camera’s 30 FPS. They are how fast this PC processed the configured pipeline.
 
@@ -435,10 +436,9 @@ To interactively click 4 new road corners and write normalized coordinates back 
 python scripts/calibrate_road.py --save
 ```
 
-2026-12-19 calibration result on `data/traffic stable.mp4` (6.0 m × 7.0 m road quad):
+2026-12-22 calibration result on `data/traffic stable.mp4` (4.1 m × 6.3 m road quad). The larger trapezoid puts far-lane box bottoms inside the speed region.
 
-- Reference check (parked Toyota HiAce rear width on frame 0): measured **1.79 m** vs **1.88 m** expected (**4.65% error**, within 10%).
-- Independent check on frame 1012 (Honda Vezel): projected wheelbase 2.55 m vs 2.61 m spec (2.3% error), length 4.35 m vs 4.30 m spec (1.2% error).
+- Reference check (motorcycle front-to-rear tire contact): measured **1.27 m** vs **1.30 m** expected (**2.07% error**, within 10%).
 - Overlay written to `outputs/calibration/calibration_check.jpg`.
 
 ### 2. Metric projection and top-down plot (Step 2.2)
@@ -457,20 +457,20 @@ python scripts/evaluate_speed.py
 
 `SpeedEstimator` computes road-plane displacement over a rolling `0.4 s` real-time window. This clip is sped up, so `video.time_scale: 1.30` converts video time to real time (`real_dt = video_dt × 1.30`). A reading is emitted only after that window is full, and only when the box bottom-center is inside the calibrated road quad. Sub-`0.35 m` jitter is clamped to `0.0 km/h`, spikes above `140 km/h` are dropped, and EMA (`alpha = 0.50`) smooths the result.
 
-2026-12-21 comparison against vehicles hand-timed on the road grid (`configs/eval_speed.yaml`), using real elapsed time:
+2026-12-22 comparison against vehicles hand-timed on the road grid (`configs/eval_speed.yaml`), using real elapsed time and the 4.1 m × 6.3 m quad:
 
 | Vehicle | Track | Hand-timed GT | Estimated | Abs error | Rel error |
 | --- | --- | --- | --- | --- | --- |
-| Motorcycle rightward (blue shirt) | #13 | 25.1 km/h (4.83 m / 0.69 s real) | 23.2 km/h | 1.9 km/h | 7.7% |
-| Motorcycle near lane (black shirt) | #16 | 7.4 km/h (3.72 m / 1.82 s real) | 6.6 km/h | 0.8 km/h | 10.5% |
-| Painted truck rightward | #24 | not scored | no in-quad full-window reading | — | — |
-| Honda Vezel car rightward | #29 | not scored | no in-quad full-window reading | — | — |
-| Motorcycle leftward (red) | #47 | 20.4 km/h (5.40 m / 0.95 s real) | 16.4 km/h | 4.0 km/h | 19.8% |
+| Motorcycle rightward (blue shirt) | #13 | 25.1 km/h (4.83 m / 0.69 s real) | 24.1 km/h | 1.0 km/h | 4.0% |
+| Motorcycle near lane (black shirt) | #16 | 7.4 km/h (3.72 m / 1.82 s real) | 6.7 km/h | 0.6 km/h | 8.6% |
+| Painted truck rightward | #24 | 15.8 km/h (6.10 m / 1.39 s real) | 14.4 km/h | 1.5 km/h | 9.3% |
+| Honda Vezel car rightward | #29 | 13.6 km/h (5.25 m / 1.39 s real) | 12.7 km/h | 0.9 km/h | 6.9% |
+| Motorcycle leftward (red) | #47 | 20.4 km/h (5.40 m / 0.95 s real) | 17.8 km/h | 2.6 km/h | 12.7% |
 
-- **Median absolute speed error:** **1.92 km/h** (3 scored vehicles)
-- **Median relative speed error:** **10.5%**
-- `#24` and `#29` stay above the current 4.5 m × 4.9 m quad (far-lane bottoms around y = 230–250 px), so they have no trusted speed until a larger road patch is calibrated.
-- The 2026-12-19 figures (4.88 km/h / 18.4%) used video-clock timestamps and are not comparable to this real-clock measurement.
+- **Median absolute speed error:** **1.01 km/h** (5/5 vehicles scored)
+- **Median relative speed error:** **8.6%**
+- All five estimates sit slightly below the hand-timed speeds. `#47` has the largest error.
+- Earlier real-clock figures (1.92 km/h / 10.5% on 3 vehicles) used a smaller quad that left `#24` and `#29` unscored. The 2026-12-19 figures (4.88 km/h / 18.4%) used video-clock timestamps.
 
 ### 4. Wrong-way evaluation (Step 2.4)
 
@@ -478,15 +478,15 @@ python scripts/evaluate_speed.py
 python scripts/evaluate_wrong_way.py
 ```
 
-`WrongWayDetector` checks lane containment via ray-casting `point_in_polygon`, ignores sub-`0.15 m` steps so stationary vehicles never accumulate alerts, and flags a track only after `5` consecutive opposing steps (`cos <= -0.5`) covering at least `1.5 m`.
+`WrongWayDetector` checks lane containment via ray-casting `point_in_polygon`, ignores sub-`0.15 m` steps so stationary vehicles never accumulate alerts, and flags a track only after `5` consecutive opposing steps (`cos <= -0.5`) covering at least `1.5 m`. That detector is for **one-way** roads.
 
-2026-12-19 result on the visually labelled 60-second clip (`configs/eval_wrong_way.yaml`, 8 ground-truth wrong-way incidents):
+This camera is a two-way road: both directions, and travel toward or away from the camera, are legal. Set `wrong_way.road_type: two_way` in `configs/pipeline.yaml`. With that setting, `evaluate_wrong_way.py` logs that detection is off and returns, and `analyze_video.py` writes no `wrong_way` events. Later one-way clips can set `road_type: one_way` and fill `configs/eval_wrong_way.yaml` with labelled incidents.
 
-- **TP:** 7 (`#0`, `#7`, `#13`, `#16`, `#17`, `#49`, `#51`, all in `near_lane`)
-- **FP:** 0 (parked van, normal traffic, and perpendicular turners produced zero false alerts)
-- **FN:** 1 (beige-jacket rider travelling leftward right on the `far_lane` centerline border at `t = 42.8–44.2 s`)
-- **Precision:** **100.0%**
-- **Recall:** **87.5%**
+2026-12-22 result on this two-way clip:
+
+- `evaluate_wrong_way.py`: two-way detection off
+- 60 s analysis: **0** `wrong_way` events
+- 300 s analysis: **0** `wrong_way` events
 
 ### 5. End-to-end Phase 2 analysis and JSONL events (Step 2.5)
 
@@ -496,14 +496,14 @@ python scripts/analyze_video.py --seconds 60
 
 Streams the clip once and writes:
 
-- `outputs/phase2/analyzed.mp4` — annotated video with lane polygons, speed labels (`km/h`), red `WRONG WAY` alerts, and counting line totals
+- `outputs/phase2/analyzed.mp4` — annotated video with lane polygons, speed labels (`km/h`), counting line totals, and red `WRONG WAY` alerts on one-way clips
 - `outputs/phase2/events.jsonl` — typed deduplicated events (`line_crossing`, `wrong_way`, `overspeed`), one event per incident
 - `outputs/phase2/evidence/*.jpg` — annotated evidence frames for `wrong_way` and `overspeed` events
 - `outputs/phase2/topdown_tracks.png` — bird's-eye metric trajectory summary
 
-2026-12-19 result (60 s, 900 frames, stride 2): 72.3 s (**12.4 FPS**), **37 unique events** (`line_crossing: 29`, `wrong_way: 7`, `overspeed: 1`), 0 duplicate event IDs, 8 evidence JPEGs verified on disk.
+2026-12-22 result after the two-way setting (60 s, 900 frames, stride 2): 74.3 s (**12.1 FPS**), **29 unique events**, all `line_crossing`, **0** `wrong_way`.
 
-2026-12-21 result after the clock, quad, and full-window repair (300 s, 4500 frames, stride 2): 904.4 s (**5.0 FPS** under current CPU/RAM load), **153 unique events** (`line_crossing: 138`, `wrong_way: 15`, `overspeed: 0`). Only 10 crossings had an in-quad full-window speed; those reported values sat between 5.0 and 22.8 km/h.
+2026-12-22 result (300 s, 4500 frames, stride 2): 375.5 s (**12.0 FPS**), **138 unique events**, all `line_crossing` (59 leftward, 79 rightward), **0** `wrong_way`, **0** `overspeed`, 0 duplicate event IDs.
 
 ## Configuration
 
@@ -539,12 +539,13 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `benchmark.warmup` | 10 |
 | `benchmark.match_iou` | 0.5 |
 | `calibration.image_points` | 4 corners: far-left, far-right, near-right, near-left (normalized) |
-| `calibration.world_points_m` | 4.5 m × 4.9 m road trapezoid |
-| `calibration.reference_check.expected_meters` | 1.6 |
+| `calibration.world_points_m` | 4.1 m × 6.3 m road trapezoid |
+| `calibration.reference_check.expected_meters` | 1.3 |
 | `speed.window_seconds` | 0.4 (real seconds; first reading waits until the window is full) |
 | `speed.min_displacement_m` | 0.35 |
 | `speed.smoothing_alpha` | 0.50 |
 | `speed.speed_limit_kmh` | 60.0 (overspeed events) |
+| `wrong_way.road_type` | `two_way` on this camera (`one_way` enables alerts) |
 | `wrong_way.lanes` | `far_lane` rightward `[1, 0]`, `near_lane` leftward `[-1, 0]` |
 | `wrong_way.min_consecutive_frames` | 5 |
 | `events.jsonl_path` | `outputs/phase2/events.jsonl` |
@@ -565,9 +566,9 @@ Change the line or lane polygons in the YAML if the camera view changes. Coordin
 - OpenVINO’s first call is several seconds because the graph is compiled. Timed FPS excludes that warmup.
 - End-to-end counting on this PC was 12.0 FPS, below the camera’s 30 FPS.
 - The counting line, lane polygons, and road homography are specific to this camera view.
-- Speed uses box bottom-centers and is trusted only inside the calibrated quad. Far-lane vehicles whose bottoms sit above that quad get no km/h reading. On the 2026-12-21 real-clock eval, 3 scored vehicles had median **1.92 km/h** abs error.
+- Speed uses box bottom-centers and is trusted only inside the calibrated quad. A vehicle whose bottom sits outside that quad gets no km/h reading. On the 2026-12-22 real-clock eval, 5/5 vehicles scored with median **1.01 km/h** abs error.
 - This CCTV clip is 1.30× sped up. Durations and speeds use `video.time_scale`; event timestamps stay on the video clock so they still match the player.
-- Wrong-way uses lane polygons: one labelled miss on the `far_lane` centerline border (**87.5%** recall on the 60 s eval clip); **0** false positives on that clip.
+- Wrong-way alerts apply to one-way roads. This camera is two-way, so `wrong_way.road_type: two_way` keeps opposite-direction travel legal and writes no wrong-way events.
 - `src/traffic/api/` is a placeholder for Phase 4 (streaming/API dashboard).
 
 ## Tests

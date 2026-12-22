@@ -3,7 +3,7 @@ video:
   stride: 2
   resize_width: 960
   max_frames: null
-  time_scale: 1.30
+  time_scale: 1.3
 detection:
   weights: models/yolo26n.pt
   classes:
@@ -49,31 +49,31 @@ benchmark:
   match_iou: 0.5
 calibration:
   image_points:
-  - - 0.4021
-    - 0.4981
-  - - 0.675
-    - 0.5019
-  - - 0.7833
-    - 0.8889
-  - - 0.2542
-    - 0.8
+  - - 0.4354
+    - 0.4074
+  - - 0.6042
+    - 0.4019
+  - - 0.7188
+    - 0.963
+  - - 0.2167
+    - 0.8796
   world_points_m:
   - - 0.0
     - 0.0
-  - - 4.5
+  - - 4.1
     - 0.0
-  - - 4.5
-    - 4.9
+  - - 4.1
+    - 6.3
   - - 0.0
-    - 4.9
+    - 6.3
   reference_check:
     start:
-    - 0.5583
-    - 0.7407
+    - 0.5542
+    - 0.7463
     end:
-    - 0.4354
-    - 0.8907
-    expected_meters: 1.6
+    - 0.4375
+    - 0.8889
+    expected_meters: 1.3
   debug_image: outputs/calibration/calibration_check.jpg
 speed:
   window_seconds: 0.4
@@ -83,6 +83,7 @@ speed:
   smoothing_alpha: 0.5
   speed_limit_kmh: 60.0
 wrong_way:
+  road_type: two_way
   lanes:
   - name: far_lane
     polygon:
@@ -91,9 +92,9 @@ wrong_way:
     - - 0.88
       - 0.405
     - - 0.88
-      - 0.465
+      - 0.485
     - - 0.04
-      - 0.445
+      - 0.465
     allowed_direction:
     - 1.0
     - 0.0

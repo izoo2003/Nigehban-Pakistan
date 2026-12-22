@@ -164,6 +164,7 @@ def test_valid_config_loads(tmp_path: Path) -> None:
     assert config.wrong_way.min_step_m == 0.15
     assert config.wrong_way.min_total_distance_m == 1.5
     assert config.wrong_way.opposing_cos_threshold == -0.5
+    assert config.wrong_way.road_type == "one_way"
     assert config.events.jsonl_path == Path("outputs/phase2/events.jsonl")
     assert config.events.evidence_dir == Path("outputs/phase2/evidence")
     assert config.events.save_evidence is True
@@ -451,6 +452,15 @@ def test_wrong_way_rejects_bad_lanes_and_thresholds(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, bad_cos))
 
+    two_way = _base()
+    two_way["wrong_way"]["road_type"] = "two_way"
+    assert load_config(_write(tmp_path, two_way)).wrong_way.road_type == "two_way"
+
+    bad_road = _base()
+    bad_road["wrong_way"]["road_type"] = "both_ways"
+    with pytest.raises(ConfigError, match="road_type"):
+        load_config(_write(tmp_path, bad_road))
+
 
 def test_events_optional_values(tmp_path: Path) -> None:
     data = _base()
@@ -482,3 +492,4 @@ def test_repo_config_loads() -> None:
     assert config.video.time_scale == 1.30
     assert len(config.calibration.image_points) == 4
     assert len(config.wrong_way.lanes) == 2
+    assert config.wrong_way.road_type == "two_way"

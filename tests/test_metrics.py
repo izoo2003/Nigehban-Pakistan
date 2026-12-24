@@ -60,6 +60,18 @@ def test_load_yolo_labels_rejects_out_of_range_class(tmp_path: Path) -> None:
         load_yolo_labels(bad_file, 100, 100, CLASSES)
 
 
+def test_load_yolo_labels_parses_van_and_ambulance_ids(tmp_path: Path) -> None:
+    class_names = (*CLASSES, "van", "ambulance")
+    label_file = tmp_path / "frame_008.txt"
+    label_file.write_text("6 0.5 0.5 0.2 0.2\n7 0.25 0.75 0.1 0.2\n", encoding="utf-8")
+
+    boxes = load_yolo_labels(
+        label_file, image_width=100, image_height=200, class_names=class_names
+    )
+    assert [box.class_id for box in boxes] == [6, 7]
+    assert [box.class_name for box in boxes] == ["van", "ambulance"]
+
+
 def test_compute_ap_edge_cases() -> None:
     assert compute_ap([], []) == 0.0
     assert compute_ap([0.0], [0.0]) == 0.0

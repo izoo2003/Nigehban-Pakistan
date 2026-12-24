@@ -1,7 +1,7 @@
 # Phase 3 configuration: local fine-tuning and baseline evaluation.
 # Kept separate from configs/pipeline.yaml until Step 3.5 deploys the fine-tuned model.
 
-# Canonical 6-class taxonomy (IDs 0..5). Every label file and report uses this exact order.
+# Canonical 8-class taxonomy (IDs 0..7). Every label file and report uses this exact order.
 classes:
   - car
   - motorcycle
@@ -9,6 +9,8 @@ classes:
   - truck
   - rickshaw
   - qingqi
+  - van
+  - ambulance
 
 extraction:
   # Extracted frames and manifest.csv are written under <output_dir>/<split>/.
@@ -26,13 +28,92 @@ extraction:
       lighting: day
       interval_seconds: 20.0
       max_frames: 50
-    # Add your additional local day and night clips below, for example:
-    # - video_id: lahore_night_01
-    #   path: data/phase3/raw_videos/lahore_night_01.mp4
-    #   split: test_set
-    #   lighting: night
-    #   interval_seconds: 15.0
-    #   max_frames: 50
+    # Own day footage for training. Keep the whole compilation in one split.
+    - video_id: new_traffic_day
+      path: data/New Traffic.mp4
+      split: train
+      lighting: day
+      interval_seconds: 15.0
+      max_frames: 60
+  # Whole dashcam id ranges stay in one split, including frames that are not sampled.
+  image_sequences:
+    - sequence_id: dashcam_night_01
+      path: data/Safe Drive Dataset/Dashcam Footage
+      split: test_set
+      lighting: night
+      id_start: 16778
+      id_end: 17061
+      interval_frames: 8
+      max_frames: 25
+    - sequence_id: dashcam_night_02
+      path: data/Safe Drive Dataset/Dashcam Footage
+      split: test_set
+      lighting: night
+      id_start: 18537
+      id_end: 18609
+      interval_frames: 4
+      max_frames: 15
+    - sequence_id: dashcam_val_day_01
+      path: data/Safe Drive Dataset/Dashcam Footage
+      split: val
+      lighting: day
+      id_start: 17832
+      id_end: 17970
+      interval_frames: 4
+      max_frames: 30
+    - sequence_id: dashcam_val_mixed_01
+      path: data/Safe Drive Dataset/Dashcam Footage
+      split: val
+      lighting: mixed
+      id_start: 18268
+      id_end: 18390
+      interval_frames: 4
+      max_frames: 25
+    # Buffer so train/val frames are not neighbours of night test 18537-18609.
+    - sequence_id: dashcam_buffer_01
+      path: data/Safe Drive Dataset/Dashcam Footage
+      split: unused
+      lighting: night
+      id_start: 18391
+      id_end: 18536
+      interval_frames: 1
+      max_frames: 0
+  # Remaining dashcam frames stay in train and are listed in dashcam_split.csv.
+  dashcam_train:
+    path: data/Safe Drive Dataset/Dashcam Footage
+    split: train
+    assignment_csv: data/phase3/dashcam_split.csv
+
+# Draft labels for Step 3.1 review. These are not final ground truth.
+draft_labels:
+  xml_dir: data/Safe Drive Dataset/Dashcam Footage
+  preview_dir: outputs/phase3/label_draft
+  review_md: outputs/phase3/label_review.md
+  day_weights: models/yolo26n.pt
+  day_classes:
+    - car
+    - motorcycle
+    - bus
+    - truck
+  confidence: 0.25
+  imgsz: 640
+  device: cpu
+  # Flag boxes smaller than this fraction of the image area as distant vehicles.
+  small_box_area_frac: 0.004
+  class_map:
+    car: car
+    motorcycle: motorcycle
+    motorcycles: motorcycle
+    bus: bus
+    truck: truck
+    rickshaw: rickshaw
+  drop_classes:
+    - person
+  review_classes:
+    - heavytraffic
+  # Every mapped rickshaw box is listed for rickshaw vs Qingqi review.
+  qingqi_review_classes:
+    - rickshaw
 
 baseline:
   weights: models/yolo26n.pt
@@ -48,3 +129,15 @@ baseline:
   manifest_csv: data/phase3/test_set/manifest.csv
   report_json: outputs/phase3/baseline_report.json
   report_md: outputs/phase3/baseline_report.md
+
+# Step 3.2 local train/val conversion and split checks. IDD is added later on Kaggle/Colab.
+dataset:
+  assignment_csv: data/phase3/dashcam_split.csv
+  xml_dir: data/Safe Drive Dataset/Dashcam Footage
+  output_dir: data/phase3
+  review_md: outputs/phase3/dashcam_label_review.md
+  target_width: 960
+  target_height: 540
+  convert_splits:
+    - train
+    - val

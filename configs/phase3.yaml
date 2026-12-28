@@ -141,3 +141,26 @@ dataset:
   convert_splits:
     - train
     - val
+
+# Step 3.3 private Kaggle pack. Test frames stay out of this folder.
+kaggle_pack:
+  output_dir: data/phase3/kaggle
+  dashcam_dir: data/Safe Drive Dataset/Dashcam Footage
+  assignment_csv: data/phase3/dashcam_split.csv
+  train_labels_dir: data/phase3/train/labels
+  val_labels_dir: data/phase3/val/labels
+  new_traffic_images_dir: data/phase3/train/images
+  target_width: 960
+  target_height: 540
+
+# Step 3.3 Kaggle fine-tune. Do not run this training on the local CPU.
+train:
+  weights: models/yolo26n.pt
+  seed: 42
+  epochs: 50
+  patience: 15
+  batch: 16
+  imgsz: 640
+  device: 0
+  project: /kaggle/working/phase3_train
+  name: yolo26n_local

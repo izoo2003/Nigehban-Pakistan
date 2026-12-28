@@ -92,8 +92,9 @@ def copy_label(source: Path, dest: Path) -> None:
 
 
 def write_data_yaml(path: Path, classes: Sequence[str]) -> None:
+    # Omit `path` so Ultralytics uses the YAML folder on Kaggle or Colab.
+    # A relative `path: .` would resolve against the notebook working directory.
     payload = {
-        "path": ".",
         "train": "images/train",
         "val": "images/val",
         "names": {index: name for index, name in enumerate(classes)},

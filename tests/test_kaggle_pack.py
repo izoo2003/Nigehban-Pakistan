@@ -113,6 +113,7 @@ def test_pack_writes_class_order(tmp_path: Path) -> None:
     config = _config(tmp_path)
     build_kaggle_pack(config)
     data = yaml.safe_load((config.output_dir / "data.yaml").read_text(encoding="utf-8"))
+    assert "path" not in data
     assert data["train"] == "images/train"
     assert data["val"] == "images/val"
     assert list(data["names"].values()) == list(CLASSES)

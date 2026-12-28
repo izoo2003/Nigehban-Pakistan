@@ -1,6 +1,8 @@
 # Phase 3.3 Kaggle training
 
-This PC does not train. Step 3.3 fine-tunes YOLO26n on Kaggle with a fixed seed, then saves checkpoints and curves.
+This note is kept for reference. The current 3.3 run uses Colab. See [colab_train.md](colab_train.md).
+
+This PC does not train. Step 3.3 fine-tunes YOLO26n with a fixed seed, then saves checkpoints and curves.
 
 ## What to upload
 
@@ -37,4 +39,4 @@ Download those files back to this PC before step 3.4. Do not evaluate on the tes
 
 - Ambulance: a van is `ambulance` only when it has a red/blue alarm light bar on the roof. Body color does not matter. This pack has 0 ambulance train boxes, so the model cannot learn that class yet.
 - Val currently has only car, motorcycle, and rickshaw.
-- IDD is not in this pack. After you accept the IIIT license on Kaggle, a later pass can add an IDD train subset. Map names such as `autorickshaw` onto the 8-class list in `configs/phase3.yaml`. Keep IDD sequences out of the local test set.
+- IDD is not in this pack. After you accept the IIIT license, a later pass can add an IDD train subset. Map names such as `autorickshaw` onto the 8-class list in `configs/phase3.yaml`. Keep IDD sequences out of the local test set.

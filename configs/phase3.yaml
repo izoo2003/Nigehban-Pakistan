@@ -130,7 +130,7 @@ baseline:
   report_json: outputs/phase3/baseline_report.json
   report_md: outputs/phase3/baseline_report.md
 
-# Step 3.2 local train/val conversion and split checks. IDD is added later on Kaggle/Colab.
+# Step 3.2 local train/val conversion and split checks. IDD is added later on Colab.
 dataset:
   assignment_csv: data/phase3/dashcam_split.csv
   xml_dir: data/Safe Drive Dataset/Dashcam Footage
@@ -142,7 +142,7 @@ dataset:
     - train
     - val
 
-# Step 3.3 private Kaggle pack. Test frames stay out of this folder.
+# Step 3.3 private train/val pack. Test frames stay out of this folder.
 kaggle_pack:
   output_dir: data/phase3/kaggle
   dashcam_dir: data/Safe Drive Dataset/Dashcam Footage
@@ -153,7 +153,7 @@ kaggle_pack:
   target_width: 960
   target_height: 540
 
-# Step 3.3 Kaggle fine-tune. Do not run this training on the local CPU.
+# Step 3.3 Colab fine-tune. Do not run this training on the local CPU.
 train:
   weights: models/yolo26n.pt
   seed: 42
@@ -162,5 +162,6 @@ train:
   batch: 16
   imgsz: 640
   device: 0
-  project: /kaggle/working/phase3_train
+  project: /content/phase3_train
   name: yolo26n_local
+  drive_dir: /content/drive/MyDrive/nigehban-phase3

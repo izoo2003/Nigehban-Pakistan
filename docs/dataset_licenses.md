@@ -21,7 +21,7 @@ This note records where the local Phase 3 images come from. It is not legal advi
 ## Indian Driving Dataset (IDD)
 
 - IDD Detection is **not** downloaded onto this PC. The official archive is about 22.8 GB, and this machine does not have that free space.
-- A subset will be added later on Kaggle or Colab for step 3.3.
+- A subset will be added later on Colab for step 3.3.
 - Download requires an account at [idd.insaan.iiit.ac.in](https://idd.insaan.iiit.ac.in/) and acceptance of the IIIT license shown before download.
 - IDD uses names such as `autorickshaw`. Any later conversion must map those names onto the 8-class list in `configs/phase3.yaml` and must keep IDD sequences out of the local test set.
 

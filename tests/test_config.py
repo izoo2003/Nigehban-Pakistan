@@ -14,6 +14,7 @@ from traffic.config import ConfigError, load_config
 def _base() -> dict[str, Any]:
     return {
         "video": {
+            "camera_id": "cam-1",
             "path": "data/clip.mp4",
             "stride": 2,
             "resize_width": 960,
@@ -90,6 +91,46 @@ def _base() -> dict[str, Any]:
             "output_video": "outputs/phase2/analyzed.mp4",
             "topdown_image": "outputs/phase2/topdown_tracks.png",
             "max_seconds": 60,
+        },
+        "event_bus": {
+            "backend": "redis",
+            "redis_url": "redis://localhost:6379/0",
+            "stream": "traffic:events",
+            "max_length": 10000,
+            "publish_retry_seconds": 5,
+        },
+        "event_storage": {
+            "db_path": "data/events.db",
+            "group": "storage",
+            "consumer": "storage-1",
+            "batch_size": 100,
+            "block_ms": 1000,
+            "retry_seconds": 5,
+        },
+        "api": {
+            "host": "127.0.0.1",
+            "port": 8000,
+            "default_limit": 50,
+            "max_limit": 200,
+            "default_bucket_seconds": 60,
+            "dashboard_group": "dashboard",
+            "dashboard_consumer": "dashboard-1",
+            "live_block_ms": 1000,
+            "recent_event_limit": 50,
+        },
+        "feeds": {
+            "start_count": 2,
+            "max_count": 8,
+            "queue_size": 2,
+            "run_seconds": 30,
+            "sample_seconds": 1.0,
+            "camera_prefix": "cam",
+            "max_cpu_percent": 90,
+            "max_ram_mb": 6000,
+            "max_lag_s": 2.0,
+            "min_fps_ratio": 0.5,
+            "output_dir": "outputs/phase4/feeds",
+            "report_path": "outputs/phase4/feeds_report.md",
         },
         "benchmark": {
             "models": ["models/yolo26n.pt", "models/yolo26n_openvino_model"],
@@ -239,7 +280,7 @@ def test_activation_below_high_confidence_is_rejected(tmp_path: Path) -> None:
 
 def test_optional_video_values_default(tmp_path: Path) -> None:
     data = _base()
-    data["video"] = {"path": "data/clip.mp4"}
+    data["video"] = {"camera_id": "cam-1", "path": "data/clip.mp4"}
     config = load_config(_write(tmp_path, data))
     assert config.video.stride == 1
     assert config.video.resize_width is None
@@ -383,6 +424,10 @@ def test_zero_length_counting_line_is_rejected(tmp_path: Path) -> None:
         "speed",
         "wrong_way",
         "events",
+        "event_bus",
+        "event_storage",
+        "api",
+        "feeds",
         "debug",
         "benchmark",
     ],
@@ -492,6 +537,188 @@ def test_invalid_events_save_evidence_is_rejected(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data))
 
 
+def test_event_bus_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).event_bus
+    assert cfg.backend == "redis"
+    assert cfg.redis_url == "redis://localhost:6379/0"
+    assert cfg.stream == "traffic:events"
+    assert cfg.max_length == 10000
+    assert cfg.publish_retry_seconds == 5.0
+
+
+@pytest.mark.parametrize("camera_id", [None, "", "gate:1", "main gate", "cam\n", 7])
+def test_invalid_camera_id_is_rejected(tmp_path: Path, camera_id: Any) -> None:
+    data = _base()
+    data["video"]["camera_id"] = camera_id
+    with pytest.raises(ConfigError, match="video.camera_id"):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("backend", "kafka"),
+        ("backend", None),
+        ("redis_url", ""),
+        ("redis_url", "http://localhost:6379"),
+        ("stream", ""),
+        ("stream", 5),
+        ("max_length", 0),
+        ("max_length", 1.5),
+        ("max_length", True),
+        ("publish_retry_seconds", 0),
+        ("publish_retry_seconds", "soon"),
+    ],
+)
+def test_invalid_event_bus_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["event_bus"][key] = value
+    with pytest.raises(ConfigError, match=f"event_bus.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_event_storage_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).event_storage
+    assert cfg.db_path == Path("data/events.db")
+    assert cfg.group == "storage"
+    assert cfg.consumer == "storage-1"
+    assert cfg.batch_size == 100
+    assert cfg.block_ms == 1000
+    assert cfg.retry_seconds == 5.0
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("db_path", None),
+        ("db_path", ""),
+        ("group", ""),
+        ("consumer", ""),
+        ("consumer", 1),
+        ("batch_size", 0),
+        ("batch_size", 1.5),
+        ("block_ms", 0),
+        ("block_ms", True),
+        ("retry_seconds", 0),
+        ("retry_seconds", "soon"),
+    ],
+)
+def test_invalid_event_storage_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["event_storage"][key] = value
+    with pytest.raises(ConfigError, match=f"event_storage.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_api_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).api
+    assert cfg.host == "127.0.0.1"
+    assert cfg.port == 8000
+    assert cfg.default_limit == 50
+    assert cfg.max_limit == 200
+    assert cfg.default_bucket_seconds == 60
+    assert cfg.dashboard_group == "dashboard"
+    assert cfg.dashboard_consumer == "dashboard-1"
+    assert cfg.live_block_ms == 1000
+    assert cfg.recent_event_limit == 50
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("host", ""),
+        ("host", 1),
+        ("port", 0),
+        ("port", 65536),
+        ("port", 8000.5),
+        ("default_limit", 0),
+        ("max_limit", 0),
+        ("default_bucket_seconds", 0),
+        ("default_bucket_seconds", True),
+        ("dashboard_group", ""),
+        ("dashboard_consumer", ""),
+        ("live_block_ms", 0),
+        ("live_block_ms", 2001),
+        ("recent_event_limit", 0),
+    ],
+)
+def test_invalid_api_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["api"][key] = value
+    with pytest.raises(ConfigError, match=f"api.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_api_default_limit_cannot_exceed_max_limit(tmp_path: Path) -> None:
+    data = _base()
+    data["api"]["default_limit"] = 201
+    with pytest.raises(ConfigError, match="api.default_limit"):
+        load_config(_write(tmp_path, data))
+
+
+def test_api_recent_event_limit_cannot_exceed_max_limit(tmp_path: Path) -> None:
+    data = _base()
+    data["api"]["recent_event_limit"] = 201
+    with pytest.raises(ConfigError, match="api.recent_event_limit"):
+        load_config(_write(tmp_path, data))
+
+
+def test_dashboard_group_must_differ_from_storage_group(tmp_path: Path) -> None:
+    data = _base()
+    data["api"]["dashboard_group"] = "storage"
+    with pytest.raises(ConfigError, match="api.dashboard_group"):
+        load_config(_write(tmp_path, data))
+
+
+def test_feeds_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).feeds
+    assert cfg.start_count == 2
+    assert cfg.max_count == 8
+    assert cfg.run_seconds == 30
+    assert cfg.max_lag_s == 2.0
+    assert cfg.min_fps_ratio == 0.5
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("start_count", 0),
+        ("max_count", 0),
+        ("queue_size", 0),
+        ("run_seconds", 0),
+        ("sample_seconds", -1),
+        ("camera_prefix", ""),
+        ("camera_prefix", "cam:1"),
+        ("max_cpu_percent", 0),
+        ("max_cpu_percent", 101),
+        ("max_ram_mb", 0),
+        ("max_lag_s", 0),
+        ("min_fps_ratio", 0),
+        ("min_fps_ratio", 1.5),
+    ],
+)
+def test_invalid_feeds_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["feeds"][key] = value
+    with pytest.raises(ConfigError, match=f"feeds.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_feeds_max_count_cannot_be_below_start_count(tmp_path: Path) -> None:
+    data = _base()
+    data["feeds"]["max_count"] = 1
+    with pytest.raises(ConfigError, match="feeds.max_count"):
+        load_config(_write(tmp_path, data))
+
+
 def test_missing_config_file_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         load_config(tmp_path / "absent.yaml")
@@ -522,3 +749,21 @@ def test_repo_config_loads() -> None:
     assert config.detection.drop_edge_blobs.max_gap_fraction == 0.02
     assert config.detection.drop_edge_blobs.min_bottom_fraction == 0.92
     assert config.detection.drop_edge_blobs.min_area_fraction == 0.10
+    assert config.video.camera_id == "cctv_main"
+    assert config.event_bus.backend == "redis"
+    assert config.event_bus.stream == "traffic:events"
+    assert config.event_storage.db_path == Path("data/events.db")
+    assert config.event_storage.consumer == "storage-1"
+    assert config.api.host == "127.0.0.1"
+    assert config.api.port == 8000
+    assert config.api.default_limit == 50
+    assert config.api.max_limit == 200
+    assert config.api.default_bucket_seconds == 60
+    assert config.api.dashboard_group == "dashboard"
+    assert config.api.dashboard_consumer == "dashboard-1"
+    assert config.api.live_block_ms == 1000
+    assert config.api.recent_event_limit == 50
+    assert config.feeds.start_count == 2
+    assert config.feeds.queue_size == 2
+    assert config.feeds.camera_prefix == "cam"
+    assert config.feeds.report_path == Path("outputs/phase4/feeds_report.md")

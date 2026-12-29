@@ -4,7 +4,7 @@ Traffic analytics on a local video: detect vehicles, track stable IDs, count lin
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
-This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Later phases (API/dashboard, scaling) are planned and are not implemented yet.
+This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Phase 4 steps 4.1 to 4.6 are done: the event bus, publisher, SQLite consumer, read-only API, live dashboard, and a multi-feed load test. Phase 4 exit criteria and Phase 5 scaling are not done yet.
 
 ## Status
 
@@ -65,6 +65,10 @@ video file
   -> per-track speed (source-timestamp window) + lane wrong-way check
   -> bottom-center crosses counting line -> line_crossing events
   -> deduplicated JSONL events + evidence JPEGs
+  -> each event published to the event bus (Redis Streams)
+     -> separate consumer process -> SQLite
+     -> FastAPI (`scripts/serve_api.py`) for cameras, events, counts, and the dashboard
+     -> dashboard live events over WebSocket from a separate Redis consumer group
   -> annotated MP4, top-down trajectory plot, per-class per-direction totals
 ```
 
@@ -105,6 +109,8 @@ Measured environment:
 - opencv-python 5.1.0.95
 - openvino 2026.5.1
 - pyyaml 6.0.5
+- redis 8.2.1 (Python client)
+- Memurai Developer 4.1.2 (local Redis-compatible server, reports Redis 7.2.5)
 - supervision 0.34.0
 - torch 2.14.1 (CPU)
 - torchvision 0.29.1
@@ -161,9 +167,50 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Last full test run recorded in development, 2026-12-22: 213 tests passed, ruff clean. Geometry, counting, homography, speed, wrong-way, and event tests run without a model and without a video.
+Last full test run recorded in development, 2026-12-29: 333 tests passed, 0 skipped, ruff clean. Geometry, counting, homography, speed, wrong-way, and event tests run without a model and without a video.
 
 Every script accepts `--config`, default `configs/pipeline.yaml`.
+
+### Redis server (Memurai)
+
+The Redis event bus needs a Redis server. On Windows this project uses Memurai Developer, which is free for development and testing. `scripts/analyze_video.py` needs it unless `event_bus.backend` is `memory`. `scripts/store_events.py` and `scripts/watch_events.py` always need it. The other scripts do not.
+
+```powershell
+winget install -e --id Memurai.MemuraiDeveloper
+```
+
+On this PC the winget install failed with error 1603, because one installer step ran without admin rights. Running the same MSI from an **elevated** PowerShell worked. `ADD_FIREWALL_RULE=0` keeps the server reachable from this PC only:
+
+```powershell
+msiexec /i Memurai-Developer-v4.1.2.msi /passive ADD_FIREWALL_RULE=0
+```
+
+Check it, then cap its memory. `noeviction` makes Redis return an error when it is full, so events are never removed silently:
+
+```powershell
+& "C:\Program Files\Memurai\memurai-cli.exe" ping      # PONG
+& "C:\Program Files\Memurai\memurai-cli.exe" config set maxmemory 256mb
+& "C:\Program Files\Memurai\memurai-cli.exe" config set maxmemory-policy noeviction
+& "C:\Program Files\Memurai\memurai-cli.exe" config rewrite
+```
+
+Turn on the append-only file, which writes new events to disk about once per second. Without it, Memurai saves only periodic snapshots:
+
+```powershell
+& "C:\Program Files\Memurai\memurai-cli.exe" config set appendonly yes
+Start-Sleep -Seconds 5
+& "C:\Program Files\Memurai\memurai-cli.exe" config rewrite
+```
+
+The last command must print `OK`, or the setting is lost at the next restart. On this PC it failed with `Invalid argument` when it ran straight after the first one, and worked when repeated about a minute later.
+
+The Developer edition has a 10-day uptime limit. To restart it, from an elevated PowerShell:
+
+```powershell
+Restart-Service Memurai
+```
+
+To use another server, set the `REDIS_URL` environment variable. It overrides `event_bus.redis_url`, which keeps passwords out of the YAML.
 
 ## How to run Phase 1
 
@@ -507,7 +554,7 @@ Streams the clip once and writes:
 
 - `outputs/phase2/analyzed.mp4` — annotated video with lane polygons, speed labels (`km/h`), counting line totals, and red `WRONG WAY` alerts on one-way clips
 - `outputs/phase2/events.jsonl` — typed deduplicated events (`line_crossing`, `wrong_way`, `overspeed`), one event per incident
-- `outputs/phase2/evidence/*.jpg` — annotated evidence frames for `wrong_way` and `overspeed` events
+- `outputs/phase2/evidence/<run_id>/*.jpg` — annotated evidence frames for `wrong_way` and `overspeed` events
 - `outputs/phase2/topdown_tracks.png` — bird's-eye metric trajectory summary
 
 2026-12-22 result after the two-way setting (60 s, 900 frames, stride 2): 74.3 s (**12.1 FPS**), **29 unique events**, all `line_crossing`, **0** `wrong_way`.
@@ -556,12 +603,146 @@ Phase 3 exit items:
 
 Reports: `outputs/phase3/baseline_report.md`, `outputs/phase3/finetuned_report.md`, `outputs/phase3/error_analysis.md`.
 
+## Phase 4: event bus (Step 4.1)
+
+`EventBus` in `src/traffic/events/bus.py` is an ordered log of events with two implementations: `InMemoryEventBus` for tests and single-process runs, and `RedisStreamsEventBus`. `create_event_bus` picks one from `event_bus.backend`.
+
+- Each consumer group sees every event. Consumers inside one group share the events.
+- An event stays pending until it is acknowledged, so a consumer that crashes can read it again. Delivery is at-least-once: an event can arrive twice.
+- The stream keeps the newest `event_bus.max_length` events. An unread event older than that is lost.
+
+```powershell
+python -m pytest tests/test_event_bus.py -v -rs
+```
+
+2026-12-29 result for step 4.1: 36 passed, 0 skipped. That was 16 shared tests on each implementation, 2 Redis-only tests, and 2 factory tests. When Redis is not running, the tests that need it skip with a message.
+
+## Phase 4: producer (Step 4.2)
+
+`scripts/analyze_video.py` publishes each event as soon as it is detected. To see them arrive, start the watcher in one terminal and the pipeline in another:
+
+```powershell
+python scripts/watch_events.py
+python scripts/analyze_video.py --seconds 60
+```
+
+Each event carries `camera_id`, `run_id`, and `emitted_at` (real UTC time; `timestamp_s` stays on the video clock). Track IDs restart in every run, so the event ID includes the camera and run, and processing the same clip again produces new events:
+
+```
+cctv_main:20261229T104719-489d:line_crossing:3:rightward
+```
+
+If Redis fails:
+
+- **At startup:** the script stops with an error before the model loads.
+- **Mid-run:** the video keeps processing. Every event is written to JSONL first. After a failed publish, the bus is skipped for `event_bus.publish_retry_seconds`, then tried again. Missed events are not resent, and the final log line reports how many there were. The next run overwrites the JSONL file, so copy it if you need them.
+
+2026-12-29 measurements, 60 s of video, 51 events per run:
+
+- Live: events reached the watcher 0 to 3 ms after they were created. The first arrived 93 s before the pipeline finished.
+- Two runs gave 102 stream entries, equal to both JSONL files in order, with 0 shared IDs.
+- Server killed after 20 events: the run finished, JSONL had all 51, and 31 were reported unpublished. The failed attempts took 12.0 s in total, about 2 s each.
+- Publishing 51 events took 0.015 to 0.048 s per run.
+- Speed varied from 8.8 to 13.6 FPS across five Redis runs and from 10.3 to 11.3 FPS across two memory-bus runs. The fastest run used Redis with the watcher open, so the variation comes from other load on the PC, not the bus.
+
+## Phase 4: consumer and storage (Step 4.3)
+
+`scripts/store_events.py` reads events from the bus and saves them to `data/events.db` until Ctrl+C. Run it next to the pipeline:
+
+```powershell
+python scripts/store_events.py
+python scripts/analyze_video.py --seconds 60
+```
+
+The order does not matter. Events wait in the stream while the consumer is off. It can be killed and restarted at any time:
+
+- **Nothing is lost.** An event is acknowledged only after SQLite has committed it. If the consumer dies before that, the event is still pending and is read again on restart.
+- **Nothing is duplicated.** If the consumer dies between the commit and the acknowledgement, the event arrives twice. `event_id` is the primary key, so the second copy is ignored.
+
+If something fails:
+
+- **Redis is down:** the consumer waits `event_storage.retry_seconds`, then tries again until Redis is back.
+- **SQLite cannot save:** the consumer stops with an error and leaves the events pending. Fix the cause and restart it.
+- **A stream entry cannot be decoded:** the consumer stops with an error instead of skipping it.
+
+Run one consumer per `event_storage.consumer` name, and keep that name fixed. Pending events belong to it.
+
+2026-12-29 measurements:
+
+- Automated test: 2000 events, with the real process killed 4 times while work remained. SQLite ended with exactly the 2000 published events and 0 pending. In one inspected run, 3 of the 4 restarts received 5 events they had already stored, and ignored them. The test passed on all 7 runs.
+- Live: the consumer was killed after 15 events of a 60 s pipeline run and stayed off for 13 s, while 10 more events arrived. After the restart, SQLite held the same 51 events as `events.jsonl`, in the same order, with 0 pending.
+
+## Phase 4: API (Step 4.4)
+
+`scripts/serve_api.py` reads `data/events.db` and serves JSON on `http://127.0.0.1:8000`. Start the consumer first so the database exists:
+
+```powershell
+python scripts/store_events.py
+python scripts/serve_api.py
+```
+
+The API is a separate process. It does not load YOLO and opens SQLite read-only. REST reads SQLite. Live dashboard events come from Redis.
+
+| Endpoint | What it returns |
+| --- | --- |
+| `GET /cameras` | The configured `video.camera_id`, plus any other camera IDs already stored |
+| `GET /events` | Newest events first. Filters: `camera_id`, `run_id`, `type`, `limit`, `offset` |
+| `GET /events/{event_id}` | One event, or 404 |
+| `GET /counts` | Time buckets of counts. Default type is `line_crossing`. Filters: `camera_id`, `run_id`, `type`, `bucket_seconds`, `from`, `to` |
+
+Counts use `emitted_at` (real UTC time), not the video clock, because one database can hold more than one run. Each bucket includes `total`, `by_class`, and `by_direction`. Empty minutes between the first and last matching time are returned as zeros.
+
+Interactive docs are at `http://127.0.0.1:8000/docs` while the server is running.
+
+2026-12-29 measurements:
+
+- API tests (`tests/test_api.py`) and count-bucket tests (`tests/test_counts.py`) passed on a temporary SQLite file, with no Redis, model, or video. Full suite: 370 passed, ruff clean.
+- Live smoke against the existing `data/events.db`: `/cameras` returned `cctv_main`; `/events?limit=2` returned 2 events; `/counts` totalled 102 line crossings in 15 one-minute buckets (two stored runs).
+
+## Phase 4: dashboard (Step 4.5)
+
+Open `http://127.0.0.1:8000/` after the consumer and API are running:
+
+```powershell
+python scripts/store_events.py
+python scripts/serve_api.py
+```
+
+The page loads recent stored events and count charts, then keeps a WebSocket open. New events appear as soon as they are published to Redis. The API uses its own consumer group, `dashboard`, so it does not take events away from storage. Charts refresh from SQLite, so a chart can lag the live list until the storage consumer writes the row.
+
+If Redis is down, the page and JSON endpoints still work and the live status shows that the bus is unavailable.
+
+2026-12-29 measurements:
+
+- Full suite: 385 passed, ruff clean.
+- One published event reached the WebSocket in 18.3 ms and the open dashboard in 19 ms, both under the 2 second check.
+- The page listed camera `cctv_main` and drew count charts from the existing `data/events.db`.
+
+## Phase 4: multiple feeds (Step 4.6)
+
+`scripts/run_feeds.py` pretends several cameras are watching the same file. Each camera reads the video in a loop, waits so frames arrive at the source rate, and puts them in a small queue. If the queue is full, the oldest frame is dropped. One detector processes the queues in turn. Each camera still has its own tracker, so IDs do not mix.
+
+```powershell
+python scripts/run_feeds.py
+```
+
+The sweep starts at 2 feeds and adds one until CPU, RAM, lag, or processed FPS crosses a limit in `configs/pipeline.yaml`. The measured table is written to `outputs/phase4/feeds_report.md`.
+
+2026-12-29 measurement on this PC, 30 s, shared OpenVINO model:
+
+| Feeds | FPS | Mean lag | Max lag | Drops | CPU | RAM | Events |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 16.90 | 0.162 s | 0.460 s | 390 | 91.3% | 513 MB | 29 (`cam_1` 14, `cam_2` 15) |
+
+The run stopped at 2 feeds because CPU was 91.3%, above the 90% limit. The sweep did not try 3 feeds.
+
 ## Configuration
 
 Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 
 | Key | Value used for the measurements |
 | --- | --- |
+| `video.camera_id` | `cctv_main` (letters, digits, `-` and `_`) |
 | `video.path` | `data/traffic stable.mp4` |
 | `video.stride` | 2 |
 | `video.resize_width` | 960 |
@@ -603,6 +784,36 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `events.jsonl_path` | `outputs/phase2/events.jsonl` |
 | `events.max_seconds` | 60 |
 | `events.output_video` | `outputs/phase2/analyzed.mp4` |
+| `event_bus.backend` | `redis` (`memory` needs no server) |
+| `event_bus.redis_url` | `redis://127.0.0.1:6379/0` (`localhost` took about 2 s to connect on this PC, against 16 ms) |
+| `event_bus.stream` | `traffic:events` |
+| `event_bus.max_length` | 10000 |
+| `event_bus.publish_retry_seconds` | 10 |
+| `event_storage.db_path` | `data/events.db` |
+| `event_storage.group` | `storage` |
+| `event_storage.consumer` | `storage-1` (keep fixed: pending events belong to this name) |
+| `event_storage.batch_size` | 100 events per transaction at most |
+| `event_storage.block_ms` | 1000 |
+| `event_storage.retry_seconds` | 5 |
+| `api.host` | `127.0.0.1` |
+| `api.port` | 8000 |
+| `api.default_limit` | 50 events per `/events` page |
+| `api.max_limit` | 200 |
+| `api.default_bucket_seconds` | 60 |
+| `api.dashboard_group` | `dashboard` (must differ from `event_storage.group`) |
+| `api.dashboard_consumer` | `dashboard-1` (keep fixed: pending live reads belong to this name) |
+| `api.live_block_ms` | 1000 |
+| `api.recent_event_limit` | 50 |
+| `feeds.start_count` | 2 |
+| `feeds.max_count` | 8 |
+| `feeds.queue_size` | 2 (drop the oldest frame when full) |
+| `feeds.run_seconds` | 30 |
+| `feeds.sample_seconds` | 1.0 |
+| `feeds.camera_prefix` | `cam` (`cam_1`, `cam_2`, ...) |
+| `feeds.max_cpu_percent` | 90 (system CPU) |
+| `feeds.max_ram_mb` | 6000 |
+| `feeds.max_lag_s` | 2.0 |
+| `feeds.min_fps_ratio` | 0.5 of paced input |
 
 Evaluation ground truth (not loaded by the main pipeline): `configs/eval_speed.yaml`, `configs/eval_wrong_way.yaml`.
 
@@ -621,7 +832,12 @@ Change the line or lane polygons in the YAML if the camera view changes. Coordin
 - Speed uses box bottom-centers and is trusted only inside the calibrated quad. A vehicle whose bottom sits outside that quad gets no km/h reading. On the 2026-12-22 real-clock eval, 5/5 vehicles scored with median **1.01 km/h** abs error.
 - This CCTV clip is 1.30× sped up. Durations and speeds use `video.time_scale`; event timestamps stay on the video clock so they still match the player.
 - Wrong-way alerts apply to one-way roads. This camera is two-way, so `wrong_way.road_type: two_way` keeps opposite-direction travel legal and writes no wrong-way events.
-- `src/traffic/api/` is a placeholder for Phase 4 (streaming/API dashboard).
+- Dashboard charts read SQLite, so they can lag the live event list by the storage consumer delay.
+- If the API is down when events are published, those events still reach SQLite through the storage consumer. They appear on the dashboard after a refresh, not as live WebSocket rows.
+- Memurai writes events to disk about once per second (`appendonly yes`, `appendfsync everysec`), so a server crash can lose roughly the last second of events that were not stored yet.
+- Events that the pipeline could not publish are only in the JSONL file, not in SQLite.
+- If the consumer is off while more than `event_bus.max_length` events arrive, the oldest are lost.
+- Two paced feeds already use about 91% CPU on this PC with one shared OpenVINO model. A third feed was not measured because the 2-feed run crossed `feeds.max_cpu_percent`.
 
 ## Tests
 
@@ -630,7 +846,7 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Homography, counting line, speed estimator, wrong-way detector, and event recorder are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `evaluate_*.py`) need the sample clip and weights locally.
+Homography, counting line, speed estimator, wrong-way detector, event recorder, count buckets, the read-only API, the dashboard WebSocket, looped frame reading, the drop-oldest queue, and saturation limits are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `run_feeds.py`, `evaluate_*.py`) need the sample clip and weights locally.
 
 ## Layout
 
@@ -651,12 +867,17 @@ scripts/project_debug.py
 scripts/evaluate_speed.py
 scripts/evaluate_wrong_way.py
 scripts/analyze_video.py
+scripts/watch_events.py
+scripts/store_events.py
+scripts/serve_api.py
+scripts/run_feeds.py
 src/traffic/ingest/
+src/traffic/pipeline/   # shared-detector multi-feed runner
 src/traffic/detection/
 src/traffic/tracking/
 src/traffic/analytics/   # line, counter, homography, speed, wrong_way, topdown, draw
-src/traffic/events/      # models, recorder, JSONL writer
-src/traffic/api/
+src/traffic/events/      # models, recorder, JSONL writer, event bus (memory, Redis), publisher, consumer, SQLite store
+src/traffic/api/         # FastAPI read endpoints, count buckets, and dashboard
 tests/
 data/          gitignored
 models/        gitignored
@@ -667,7 +888,7 @@ outputs/       gitignored
 
 Not implemented yet:
 
-- Phase 4: events streaming, API, and a dashboard
+- Phase 4 exit criteria: one demo command, a 1-hour run, and an architecture diagram
 - Phase 5: scaling and benchmarks on rented hardware
 
 ## Privacy

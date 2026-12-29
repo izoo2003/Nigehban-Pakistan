@@ -1,4 +1,4 @@
-"""End-to-end Phase 2 pipeline: count, project, estimate speed, flag wrong-way, log JSONL."""
+"""End-to-end pipeline: count, estimate speed, flag wrong-way, log JSONL, publish events."""
 
 from __future__ import annotations
 
@@ -30,8 +30,11 @@ from traffic.analytics.wrong_way import (
 from traffic.config import PipelineConfig, load_config
 from traffic.detection.detector import Detector
 from traffic.detection.filters import apply_live_filters
-from traffic.events.models import EventType
-from traffic.events.recorder import EventRecorder
+from traffic.events.bus import EventBus, EventBusError
+from traffic.events.bus_factory import create_event_bus
+from traffic.events.models import EventType, TrafficEvent
+from traffic.events.publisher import EventPublisher
+from traffic.events.recorder import EventRecorder, new_run_id
 from traffic.events.writer import JsonlEventWriter, save_evidence_frame
 from traffic.ingest.video_reader import Frame, VideoInfo, probe_video, read_frames
 from traffic.tracking.tracker import VehicleTracker
@@ -121,9 +124,47 @@ def build_lanes(
     return pixel_lanes, topdown_lanes, arrows_px
 
 
+def emit(
+    event: TrafficEvent, jsonl_writer: JsonlEventWriter, publisher: EventPublisher
+) -> None:
+    """Save the event locally first, so a bus failure cannot lose it."""
+    jsonl_writer.write(event)
+    publisher.publish(event)
+
+
+def log_publish_summary(publisher: EventPublisher, jsonl_path: Path) -> None:
+    logger.info(
+        "Published %d event(s) to the bus, %d unpublished, %.3f s spent publishing",
+        publisher.published,
+        publisher.unpublished,
+        publisher.seconds_spent,
+    )
+    if publisher.unpublished:
+        logger.warning(
+            "%d event(s) are only in %s. The next run overwrites it, so copy it now.",
+            publisher.unpublished,
+            jsonl_path,
+        )
+
+
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
+    bus = create_event_bus(config.event_bus)
+    try:
+        try:
+            bus.ping()  # fail before the slow model load
+        except EventBusError as exc:
+            sys.exit(
+                f"Event bus is not reachable: {exc}\n"
+                "Start it with 'Start-Service Memurai', or set event_bus.backend: memory."
+            )
+        run(args, config, bus)
+    finally:
+        bus.close()
+
+
+def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None:
     info = probe_video(config.video.path)
     stride = config.video.stride
     processed_fps = info.fps / stride
@@ -178,7 +219,10 @@ def main() -> None:
         min_total_distance_m=config.wrong_way.min_total_distance_m,
         opposing_cos_threshold=config.wrong_way.opposing_cos_threshold,
     )
-    recorder = EventRecorder()
+    run_id = new_run_id()
+    recorder = EventRecorder(config.video.camera_id, run_id)
+    publisher = EventPublisher(bus, config.event_bus.publish_retry_seconds)
+    evidence_dir = config.events.evidence_dir / run_id
 
     trajectories: dict[int, list[Point]] = defaultdict(list)
     track_classes: dict[int, Counter[str]] = defaultdict(Counter)
@@ -198,6 +242,12 @@ def main() -> None:
         config.events.jsonl_path,
     )
     logger.info("Road type: %s", config.wrong_way.road_type)
+    logger.info(
+        "Camera %s, run %s, event bus: %s",
+        config.video.camera_id,
+        run_id,
+        config.event_bus.backend,
+    )
 
     with JsonlEventWriter(config.events.jsonl_path, overwrite=True) as jsonl_writer:
         try:
@@ -269,7 +319,7 @@ def main() -> None:
                             details=details,
                         )
                         if event is not None:
-                            jsonl_writer.write(event)
+                            emit(event, jsonl_writer, publisher)
 
                 for alert in alerts:
                     if not recorder.has_incident(
@@ -279,7 +329,7 @@ def main() -> None:
                         if config.events.save_evidence:
                             evidence_path = save_evidence_frame(
                                 canvas,
-                                config.events.evidence_dir,
+                                evidence_dir,
                                 EventType.WRONG_WAY,
                                 alert.track_id,
                                 alert.timestamp_s,
@@ -302,7 +352,7 @@ def main() -> None:
                             },
                         )
                         if event is not None:
-                            jsonl_writer.write(event)
+                            emit(event, jsonl_writer, publisher)
                             logger.info(
                                 "WRONG WAY t=%5.2f s  #%d %s in %s (%.1f m, %d frames)",
                                 alert.timestamp_s,
@@ -324,7 +374,7 @@ def main() -> None:
                             if config.events.save_evidence:
                                 evidence_path = save_evidence_frame(
                                     canvas,
-                                    config.events.evidence_dir,
+                                    evidence_dir,
                                     EventType.OVERSPEED,
                                     tid,
                                     frame.timestamp_s,
@@ -345,7 +395,7 @@ def main() -> None:
                                 },
                             )
                             if event is not None:
-                                jsonl_writer.write(event)
+                                emit(event, jsonl_writer, publisher)
                                 logger.info(
                                     "OVERSPEED t=%5.2f s  #%d %s %.1f km/h (limit %.0f)",
                                     frame.timestamp_s,
@@ -410,6 +460,7 @@ def main() -> None:
         len(recorder.events),
         dict(by_type),
     )
+    log_publish_summary(publisher, config.events.jsonl_path)
 
 
 if __name__ == "__main__":

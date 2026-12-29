@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from traffic.ingest.video_reader import probe_video, read_frames
+from traffic.ingest.video_reader import probe_video, read_frames, read_frames_looped
 
 FRAME_COUNT = 30
 WIDTH = 64
@@ -67,3 +67,20 @@ def test_missing_video_raises(tmp_path: Path) -> None:
 def test_invalid_stride_raises(synthetic_video: Path) -> None:
     with pytest.raises(ValueError):
         list(read_frames(synthetic_video, stride=0))
+
+
+def test_looped_reader_keeps_time_moving_forward(synthetic_video: Path) -> None:
+    frames = list(read_frames_looped(synthetic_video, max_frames=FRAME_COUNT + 5))
+    assert len(frames) == FRAME_COUNT + 5
+    timestamps = [frame.timestamp_s for frame in frames]
+    indexes = [frame.index for frame in frames]
+    assert timestamps == sorted(timestamps)
+    assert indexes == sorted(indexes)
+    assert indexes[FRAME_COUNT] == FRAME_COUNT
+    assert timestamps[FRAME_COUNT] == pytest.approx(FRAME_COUNT / FPS, abs=0.05)
+    assert timestamps[-1] > timestamps[FRAME_COUNT - 1]
+
+
+def test_looped_reader_rejects_bad_stride(synthetic_video: Path) -> None:
+    with pytest.raises(ValueError, match="stride"):
+        next(read_frames_looped(synthetic_video, stride=0))

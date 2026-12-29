@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Traffic dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Traffic dashboard</h1>
+      <p class="muted">Live events from the bus. Counts come from stored line crossings.</p>
+    </div>
+    <p id="status" class="status status-wait">Connecting…</p>
+  </header>
+
+  <section>
+    <h2>Cameras</h2>
+    <p id="cameras" class="muted">Loading…</p>
+  </section>
+
+  <section class="charts">
+    <div>
+      <h2>Crossings by time</h2>
+      <canvas id="time-chart" width="640" height="220"></canvas>
+    </div>
+    <div>
+      <h2>By class</h2>
+      <canvas id="class-chart" width="320" height="220"></canvas>
+    </div>
+    <div>
+      <h2>By direction</h2>
+      <canvas id="direction-chart" width="320" height="220"></canvas>
+    </div>
+  </section>
+
+  <section>
+    <h2>Live events</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Emitted (UTC)</th>
+          <th>Type</th>
+          <th>Class</th>
+          <th>Direction</th>
+          <th>Camera</th>
+          <th>Track</th>
+        </tr>
+      </thead>
+      <tbody id="events"></tbody>
+    </table>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

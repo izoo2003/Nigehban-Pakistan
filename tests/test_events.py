@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
 from traffic.events.models import EventType, TrafficEvent
-from traffic.events.recorder import EventRecorder
+from traffic.events.recorder import EventRecorder, new_run_id
 from traffic.events.writer import (
     JsonlEventWriter,
     read_jsonl_events,
@@ -18,7 +20,10 @@ from traffic.events.writer import (
 
 def test_traffic_event_dict_round_trip() -> None:
     event = TrafficEvent(
-        event_id="wrong_way:12:far_lane",
+        event_id="cam1:run1:wrong_way:12:far_lane",
+        camera_id="cam1",
+        run_id="run1",
+        emitted_at=datetime(2026, 12, 29, 10, 42, 0, 123456, tzinfo=UTC),
         event_type=EventType.WRONG_WAY,
         track_id=12,
         class_name="motorcycle",
@@ -29,6 +34,7 @@ def test_traffic_event_dict_round_trip() -> None:
     )
     payload = event.to_dict()
     assert payload["type"] == "wrong_way"
+    assert payload["emitted_at"] == "2026-12-29T10:42:00.123456+00:00"
     assert payload["track_id"] == 12
     assert payload["timestamp_s"] == 14.267
     restored = TrafficEvent.from_dict(payload)
@@ -36,7 +42,7 @@ def test_traffic_event_dict_round_trip() -> None:
 
 
 def test_event_recorder_emits_one_event_per_incident_no_duplicates() -> None:
-    recorder = EventRecorder()
+    recorder = EventRecorder("cam1", "run1")
     first = recorder.record(
         event_type=EventType.WRONG_WAY,
         track_id=7,
@@ -82,6 +88,34 @@ def test_event_recorder_emits_one_event_per_incident_no_duplicates() -> None:
     assert recorder.has_incident(EventType.WRONG_WAY, 7, "far_lane")
 
 
+def _crossing(recorder: EventRecorder) -> TrafficEvent | None:
+    return recorder.record(
+        event_type=EventType.LINE_CROSSING,
+        track_id=4,
+        class_name="qingqi",
+        timestamp_s=2.067,
+        frame_index=62,
+        incident_key="rightward",
+    )
+
+
+def test_same_incident_in_another_run_or_camera_gets_its_own_id() -> None:
+    before = datetime.now(UTC)
+    first = _crossing(EventRecorder("cam1", "run1"))
+    second = _crossing(EventRecorder("cam1", "run2"))
+    other_camera = _crossing(EventRecorder("cam2", "run1"))
+    assert first is not None and second is not None and other_camera is not None
+    assert first.event_id == "cam1:run1:line_crossing:4:rightward"
+    assert len({first.event_id, second.event_id, other_camera.event_id}) == 3
+    assert (first.camera_id, first.run_id) == ("cam1", "run1")
+    assert before <= first.emitted_at <= datetime.now(UTC)
+
+
+def test_run_ids_are_unique_and_contain_no_separator() -> None:
+    run_id = new_run_id()
+    assert re.fullmatch(r"\d{8}T\d{6}-[0-9a-f]{4}", run_id)
+
+
 def test_jsonl_writer_and_evidence_frame_persistence(tmp_path: Path) -> None:
     image: NDArray[np.uint8] = np.full((120, 160, 3), 40, dtype=np.uint8)
     evidence_dir = tmp_path / "evidence"
@@ -97,7 +131,7 @@ def test_jsonl_writer_and_evidence_frame_persistence(tmp_path: Path) -> None:
     assert evidence_path.suffix == ".jpg"
 
     jsonl_path = tmp_path / "events.jsonl"
-    recorder = EventRecorder()
+    recorder = EventRecorder("cam1", "run1")
     ev1 = recorder.record(
         event_type=EventType.WRONG_WAY,
         track_id=42,

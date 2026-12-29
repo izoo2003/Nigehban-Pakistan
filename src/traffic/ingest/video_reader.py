@@ -46,6 +46,45 @@ def probe_video(path: str | Path) -> VideoInfo:
         capture.release()
 
 
+def read_frames_looped(
+    path: str | Path,
+    stride: int = 1,
+    resize_width: int | None = None,
+    max_frames: int | None = None,
+) -> Iterator[Frame]:
+    """Yield frames forever by reopening the file at EOF.
+
+    `index` and `timestamp_s` keep increasing across loops, so trackers and
+    speed windows do not see time jump backwards.
+    """
+    if stride < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}")
+    info = probe_video(path)
+    loop_frames = max(info.frame_count, 1)
+    loop_duration_s = (info.frame_count / info.fps) if info.fps > 0 else 0.0
+    kept = 0
+    loop = 0
+    while max_frames is None or kept < max_frames:
+        remaining = None if max_frames is None else max_frames - kept
+        produced = 0
+        for frame in read_frames(path, stride, resize_width, remaining):
+            produced += 1
+            kept += 1
+            yield Frame(
+                frame.index + loop * loop_frames,
+                frame.timestamp_s + loop * loop_duration_s,
+                frame.image,
+            )
+            if max_frames is not None and kept >= max_frames:
+                return
+        if produced == 0:
+            return
+        loop += 1
+        if loop_duration_s <= 0:
+            logger.warning("Cannot loop %s: duration is unknown", path)
+            return
+
+
 def read_frames(
     path: str | Path,
     stride: int = 1,

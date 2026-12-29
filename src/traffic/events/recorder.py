@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import secrets
+from datetime import UTC, datetime
 from typing import Any
 
 from traffic.events.models import EventType, TrafficEvent
 
 
-class EventRecorder:
-    """Guarantees one `TrafficEvent` per `(event_type, track_id, incident_key)`."""
+def new_run_id() -> str:
+    """Return a sortable ID for one pipeline run, such as 20261229T104200-3f9a."""
+    return f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{secrets.token_hex(2)}"
 
-    def __init__(self) -> None:
+
+class EventRecorder:
+    """Guarantees one `TrafficEvent` per `(event_type, track_id, incident_key)`.
+
+    Track IDs restart in every run, so event IDs also carry the camera and run.
+    """
+
+    def __init__(self, camera_id: str, run_id: str) -> None:
+        self._camera_id = camera_id
+        self._run_id = run_id
         self._seen: set[tuple[EventType, int, str]] = set()
         self._events: list[TrafficEvent] = []
 
@@ -41,7 +53,13 @@ class EventRecorder:
             return None
         self._seen.add(key)
         event = TrafficEvent(
-            event_id=f"{event_type.value}:{track_id}:{incident_key}",
+            event_id=(
+                f"{self._camera_id}:{self._run_id}:"
+                f"{event_type.value}:{track_id}:{incident_key}"
+            ),
+            camera_id=self._camera_id,
+            run_id=self._run_id,
+            emitted_at=datetime.now(UTC),
             event_type=event_type,
             track_id=int(track_id),
             class_name=class_name,

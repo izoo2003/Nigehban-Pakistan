@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class VideoConfig:
+    camera_id: str
     path: Path
     stride: int
     resize_width: int | None
@@ -157,6 +159,62 @@ class EventsConfig:
 
 
 @dataclass(frozen=True)
+class EventBusConfig:
+    """Which event bus to use, and how many events its stream retains."""
+
+    backend: str
+    redis_url: str
+    stream: str
+    max_length: int
+    publish_retry_seconds: float
+
+
+@dataclass(frozen=True)
+class EventStorageConfig:
+    """Where the storage consumer saves events, and how it reads them from the bus."""
+
+    db_path: Path
+    group: str
+    consumer: str
+    batch_size: int
+    block_ms: int
+    retry_seconds: float
+
+
+@dataclass(frozen=True)
+class ApiConfig:
+    """HTTP bind address, query defaults, and live dashboard settings."""
+
+    host: str
+    port: int
+    default_limit: int
+    max_limit: int
+    default_bucket_seconds: int
+    dashboard_group: str
+    dashboard_consumer: str
+    live_block_ms: int
+    recent_event_limit: int
+
+
+@dataclass(frozen=True)
+class FeedsConfig:
+    """Simulated multi-feed load test: queues, run length, and saturation limits."""
+
+    start_count: int
+    max_count: int
+    queue_size: int
+    run_seconds: float
+    sample_seconds: float
+    camera_prefix: str
+    max_cpu_percent: float
+    max_ram_mb: float
+    max_lag_s: float
+    min_fps_ratio: float
+    output_dir: Path
+    report_path: Path
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     video: VideoConfig
     detection: DetectionConfig
@@ -166,6 +224,10 @@ class PipelineConfig:
     speed: SpeedConfig
     wrong_way: WrongWayConfig
     events: EventsConfig
+    event_bus: EventBusConfig
+    event_storage: EventStorageConfig
+    api: ApiConfig
+    feeds: FeedsConfig
     debug: DebugConfig
     benchmark: BenchmarkConfig
 
@@ -183,6 +245,13 @@ def load_config(path: str | Path) -> PipelineConfig:
     detection = _parse_detection(_section(raw, "detection"))
     tracking = _parse_tracking(_section(raw, "tracking"))
     _check_tracking_thresholds(detection, tracking)
+    storage = _parse_event_storage(_section(raw, "event_storage"))
+    api = _parse_api(_section(raw, "api"))
+    if api.dashboard_group == storage.group:
+        raise ConfigError(
+            "api.dashboard_group must differ from event_storage.group, "
+            f"got {api.dashboard_group!r}"
+        )
     return PipelineConfig(
         video=_parse_video(_section(raw, "video")),
         detection=detection,
@@ -192,6 +261,10 @@ def load_config(path: str | Path) -> PipelineConfig:
         speed=_parse_speed(_section(raw, "speed")),
         wrong_way=_parse_wrong_way(_section(raw, "wrong_way")),
         events=_parse_events(_section(raw, "events")),
+        event_bus=_parse_event_bus(_section(raw, "event_bus")),
+        event_storage=storage,
+        api=api,
+        feeds=_parse_feeds(_section(raw, "feeds")),
         debug=_parse_debug(_section(raw, "debug")),
         benchmark=_parse_benchmark(_section(raw, "benchmark")),
     )
@@ -205,7 +278,15 @@ def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def _parse_video(video: dict[str, Any]) -> VideoConfig:
+    camera_id = video.get("camera_id")
+    # Event IDs join their parts with ":", so the camera ID must not contain one.
+    if not isinstance(camera_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", camera_id):
+        raise ConfigError(
+            "video.camera_id is required and may use only letters, digits, - and _, "
+            f"got {camera_id!r}"
+        )
     return VideoConfig(
+        camera_id=camera_id,
         path=_required_path(video, "video", "path"),
         stride=_positive_int(video, "video", "stride", default=1),
         resize_width=_optional_positive_int(video, "video", "resize_width"),
@@ -537,6 +618,126 @@ def _parse_events(events: dict[str, Any]) -> EventsConfig:
             else _positive_float(events, "events", "max_seconds", 0.0)
         ),
     )
+
+
+def _parse_event_bus(event_bus: dict[str, Any]) -> EventBusConfig:
+    name = "event_bus"
+    backend = event_bus.get("backend", "memory")
+    if backend not in {"memory", "redis"}:
+        raise ConfigError(
+            f"event_bus.backend must be 'memory' or 'redis', got {backend!r}"
+        )
+    redis_url = _non_empty_str(
+        event_bus, name, "redis_url", "redis://127.0.0.1:6379/0"
+    )
+    if not redis_url.startswith(("redis://", "rediss://")):
+        # The value is left out of the message because a URL can hold a password.
+        raise ConfigError("event_bus.redis_url must start with redis:// or rediss://")
+    return EventBusConfig(
+        backend=str(backend),
+        redis_url=redis_url,
+        stream=_non_empty_str(event_bus, name, "stream", "traffic:events"),
+        max_length=_positive_int(event_bus, name, "max_length", default=10000),
+        publish_retry_seconds=_positive_float(
+            event_bus, name, "publish_retry_seconds", 10.0
+        ),
+    )
+
+
+def _parse_event_storage(storage: dict[str, Any]) -> EventStorageConfig:
+    name = "event_storage"
+    return EventStorageConfig(
+        db_path=_required_path(storage, name, "db_path"),
+        group=_non_empty_str(storage, name, "group", "storage"),
+        consumer=_non_empty_str(storage, name, "consumer", "storage-1"),
+        batch_size=_positive_int(storage, name, "batch_size", default=100),
+        block_ms=_positive_int(storage, name, "block_ms", default=1000),
+        retry_seconds=_positive_float(storage, name, "retry_seconds", 5.0),
+    )
+
+
+def _parse_api(api: dict[str, Any]) -> ApiConfig:
+    name = "api"
+    port = _positive_int(api, name, "port", default=8000)
+    if port > 65535:
+        raise ConfigError(f"api.port must be from 1 to 65535, got {port!r}")
+    default_limit = _positive_int(api, name, "default_limit", default=50)
+    max_limit = _positive_int(api, name, "max_limit", default=200)
+    if default_limit > max_limit:
+        raise ConfigError(
+            f"api.default_limit must be <= api.max_limit, got {default_limit} > {max_limit}"
+        )
+    recent_event_limit = _positive_int(api, name, "recent_event_limit", default=50)
+    if recent_event_limit > max_limit:
+        raise ConfigError(
+            "api.recent_event_limit must be <= api.max_limit, "
+            f"got {recent_event_limit} > {max_limit}"
+        )
+    live_block_ms = _positive_int(api, name, "live_block_ms", default=1000)
+    # Redis reads are sliced at 2 s so they finish before the 5 s socket timeout.
+    if live_block_ms > 2000:
+        raise ConfigError(f"api.live_block_ms must be <= 2000, got {live_block_ms}")
+    dashboard_group = _non_empty_str(api, name, "dashboard_group", "dashboard")
+    return ApiConfig(
+        host=_non_empty_str(api, name, "host", "127.0.0.1"),
+        port=port,
+        default_limit=default_limit,
+        max_limit=max_limit,
+        default_bucket_seconds=_positive_int(
+            api, name, "default_bucket_seconds", default=60
+        ),
+        dashboard_group=dashboard_group,
+        dashboard_consumer=_non_empty_str(
+            api, name, "dashboard_consumer", "dashboard-1"
+        ),
+        live_block_ms=live_block_ms,
+        recent_event_limit=recent_event_limit,
+    )
+
+
+def _parse_feeds(feeds: dict[str, Any]) -> FeedsConfig:
+    name = "feeds"
+    start_count = _positive_int(feeds, name, "start_count", default=2)
+    max_count = _positive_int(feeds, name, "max_count", default=8)
+    if max_count < start_count:
+        raise ConfigError(
+            f"feeds.max_count must be >= feeds.start_count, got {max_count} < {start_count}"
+        )
+    camera_prefix = _non_empty_str(feeds, name, "camera_prefix", "cam")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", camera_prefix):
+        raise ConfigError(
+            "feeds.camera_prefix may use only letters, digits, - and _, "
+            f"got {camera_prefix!r}"
+        )
+    max_cpu_percent = _positive_float(feeds, name, "max_cpu_percent", 90.0)
+    if max_cpu_percent > 100:
+        raise ConfigError(
+            f"feeds.max_cpu_percent must be <= 100, got {max_cpu_percent!r}"
+        )
+    min_fps_ratio = _positive_float(feeds, name, "min_fps_ratio", 0.5)
+    if min_fps_ratio > 1:
+        raise ConfigError(f"feeds.min_fps_ratio must be <= 1, got {min_fps_ratio!r}")
+    return FeedsConfig(
+        start_count=start_count,
+        max_count=max_count,
+        queue_size=_positive_int(feeds, name, "queue_size", default=2),
+        run_seconds=_positive_float(feeds, name, "run_seconds", 30.0),
+        sample_seconds=_positive_float(feeds, name, "sample_seconds", 1.0),
+        camera_prefix=camera_prefix,
+        max_cpu_percent=max_cpu_percent,
+        max_ram_mb=_positive_float(feeds, name, "max_ram_mb", 6000.0),
+        max_lag_s=_positive_float(feeds, name, "max_lag_s", 2.0),
+        min_fps_ratio=min_fps_ratio,
+        output_dir=_required_path(feeds, name, "output_dir"),
+        report_path=_required_path(feeds, name, "report_path"),
+    )
+
+
+def _non_empty_str(section: dict[str, Any], name: str, key: str, default: str) -> str:
+    value = section.get(key, default)
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{name}.{key} must be a non-empty string")
+    return value
 
 
 def _check_unit_point(value: Any, label: str) -> tuple[float, float]:

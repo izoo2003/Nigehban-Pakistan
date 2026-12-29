@@ -21,6 +21,16 @@ COCO_IOU_THRESHOLDS: tuple[float, ...] = tuple(
 )
 _RECALL_POINTS = np.linspace(0.0, 1.0, 101)
 BACKGROUND_LABEL = "background"
+FAILURE_MISS = "miss"
+FAILURE_CLASS_MISMATCH = "class_mismatch"
+FAILURE_FALSE_POSITIVE = "false_positive"
+FAILURE_LOCALIZATION = "localization"
+_FAILURE_TIER: dict[str, int] = {
+    FAILURE_MISS: 3,
+    FAILURE_CLASS_MISMATCH: 3,
+    FAILURE_FALSE_POSITIVE: 2,
+    FAILURE_LOCALIZATION: 1,
+}
 
 
 @dataclass(frozen=True)
@@ -70,6 +80,20 @@ class LightingMetrics:
     map50_95: float
     map50_known_classes: float | None
     per_class_ap50: dict[str, float]
+
+
+@dataclass(frozen=True)
+class DetectionFailure:
+    image_id: str
+    lighting: str
+    failure_type: str
+    class_name: str
+    score: float
+    gt_xyxy: Box | None
+    pred_xyxy: Box | None
+    pred_confidence: float | None
+    pred_class_name: str | None
+    iou: float | None
 
 
 @dataclass(frozen=True)
@@ -479,6 +503,204 @@ def _evaluate_by_lighting(
 
 def _mean(values: Sequence[float]) -> float:
     return float(sum(values) / len(values)) if values else 0.0
+
+
+def _box_area(box: Box) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def collect_failures(
+    samples: Sequence[ImageEvalSample],
+    operating_confidence: float = 0.25,
+    iou_threshold: float = 0.50,
+    localization_iou_min: float = 0.10,
+) -> list[DetectionFailure]:
+    """Collect operating-point misses, class mismatches, FPs, and weak localization."""
+    failures: list[DetectionFailure] = []
+    for sample in samples:
+        failures.extend(
+            _image_failures(
+                sample=sample,
+                operating_confidence=operating_confidence,
+                iou_threshold=iou_threshold,
+                localization_iou_min=localization_iou_min,
+            )
+        )
+    return failures
+
+
+def rank_failures(
+    failures: Sequence[DetectionFailure],
+    rare_classes: Sequence[str] = (),
+    max_failures: int = 50,
+) -> list[DetectionFailure]:
+    """Rank misses/mismatches first, then confident FPs, then weak localization."""
+    if max_failures < 1:
+        raise ValueError(f"max_failures must be >= 1, got {max_failures}")
+    rare = set(rare_classes)
+
+    def sort_key(failure: DetectionFailure) -> tuple[int, float, int, str, str]:
+        return (
+            -_FAILURE_TIER[failure.failure_type],
+            -failure.score,
+            0 if failure.class_name in rare else 1,
+            failure.image_id,
+            failure.failure_type,
+        )
+
+    return sorted(failures, key=sort_key)[:max_failures]
+
+
+def failure_counts(failures: Sequence[DetectionFailure]) -> dict[str, int]:
+    counts = {
+        FAILURE_MISS: 0,
+        FAILURE_CLASS_MISMATCH: 0,
+        FAILURE_FALSE_POSITIVE: 0,
+        FAILURE_LOCALIZATION: 0,
+    }
+    for failure in failures:
+        counts[failure.failure_type] = counts.get(failure.failure_type, 0) + 1
+    return counts
+
+
+def failure_to_dict(failure: DetectionFailure) -> dict[str, Any]:
+    return {
+        "image_id": failure.image_id,
+        "lighting": failure.lighting,
+        "failure_type": failure.failure_type,
+        "class_name": failure.class_name,
+        "score": round(failure.score, 4),
+        "gt_xyxy": list(failure.gt_xyxy) if failure.gt_xyxy is not None else None,
+        "pred_xyxy": list(failure.pred_xyxy) if failure.pred_xyxy is not None else None,
+        "pred_confidence": (
+            round(failure.pred_confidence, 4)
+            if failure.pred_confidence is not None
+            else None
+        ),
+        "pred_class_name": failure.pred_class_name,
+        "iou": round(failure.iou, 4) if failure.iou is not None else None,
+    }
+
+
+def _image_failures(
+    sample: ImageEvalSample,
+    operating_confidence: float,
+    iou_threshold: float,
+    localization_iou_min: float,
+) -> list[DetectionFailure]:
+    gts = sample.ground_truth
+    preds = [
+        pred
+        for pred in sample.predictions
+        if pred.confidence >= operating_confidence
+    ]
+    matched_gt: set[int] = set()
+    matched_pred: set[int] = set()
+
+    same_class_pairs = sorted(
+        (
+            (score, gt_idx, pred_idx)
+            for gt_idx, gt in enumerate(gts)
+            for pred_idx, pred in enumerate(preds)
+            if pred.class_id == gt.class_id
+            and (score := iou(gt.xyxy, pred.xyxy)) >= iou_threshold
+        ),
+        reverse=True,
+    )
+    for _, gt_idx, pred_idx in same_class_pairs:
+        if gt_idx in matched_gt or pred_idx in matched_pred:
+            continue
+        matched_gt.add(gt_idx)
+        matched_pred.add(pred_idx)
+
+    failures: list[DetectionFailure] = []
+    for gt_idx, gt in enumerate(gts):
+        if gt_idx in matched_gt:
+            continue
+        best_wrong_iou = 0.0
+        best_wrong_idx = -1
+        best_same_iou = 0.0
+        best_same_idx = -1
+        for pred_idx, pred in enumerate(preds):
+            if pred_idx in matched_pred:
+                continue
+            score = iou(gt.xyxy, pred.xyxy)
+            if pred.class_id == gt.class_id:
+                if score > best_same_iou:
+                    best_same_iou = score
+                    best_same_idx = pred_idx
+            elif score >= iou_threshold and score > best_wrong_iou:
+                best_wrong_iou = score
+                best_wrong_idx = pred_idx
+
+        if best_wrong_idx >= 0:
+            pred = preds[best_wrong_idx]
+            matched_pred.add(best_wrong_idx)
+            failures.append(
+                DetectionFailure(
+                    image_id=sample.image_id,
+                    lighting=sample.lighting,
+                    failure_type=FAILURE_CLASS_MISMATCH,
+                    class_name=gt.class_name,
+                    score=best_wrong_iou,
+                    gt_xyxy=gt.xyxy,
+                    pred_xyxy=pred.xyxy,
+                    pred_confidence=pred.confidence,
+                    pred_class_name=pred.class_name,
+                    iou=best_wrong_iou,
+                )
+            )
+        elif best_same_idx >= 0 and best_same_iou >= localization_iou_min:
+            pred = preds[best_same_idx]
+            matched_pred.add(best_same_idx)
+            failures.append(
+                DetectionFailure(
+                    image_id=sample.image_id,
+                    lighting=sample.lighting,
+                    failure_type=FAILURE_LOCALIZATION,
+                    class_name=gt.class_name,
+                    score=1.0 - best_same_iou,
+                    gt_xyxy=gt.xyxy,
+                    pred_xyxy=pred.xyxy,
+                    pred_confidence=pred.confidence,
+                    pred_class_name=pred.class_name,
+                    iou=best_same_iou,
+                )
+            )
+        else:
+            failures.append(
+                DetectionFailure(
+                    image_id=sample.image_id,
+                    lighting=sample.lighting,
+                    failure_type=FAILURE_MISS,
+                    class_name=gt.class_name,
+                    score=_box_area(gt.xyxy),
+                    gt_xyxy=gt.xyxy,
+                    pred_xyxy=None,
+                    pred_confidence=None,
+                    pred_class_name=None,
+                    iou=best_same_iou if best_same_iou > 0.0 else None,
+                )
+            )
+
+    for pred_idx, pred in enumerate(preds):
+        if pred_idx in matched_pred:
+            continue
+        failures.append(
+            DetectionFailure(
+                image_id=sample.image_id,
+                lighting=sample.lighting,
+                failure_type=FAILURE_FALSE_POSITIVE,
+                class_name=pred.class_name,
+                score=pred.confidence,
+                gt_xyxy=None,
+                pred_xyxy=pred.xyxy,
+                pred_confidence=pred.confidence,
+                pred_class_name=pred.class_name,
+                iou=None,
+            )
+        )
+    return failures
 
 
 def summary_to_dict(

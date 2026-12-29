@@ -1,5 +1,6 @@
 # Phase 3 configuration: local fine-tuning and baseline evaluation.
-# Kept separate from configs/pipeline.yaml until Step 3.5 deploys the fine-tuned model.
+# Live inference uses configs/pipeline.yaml. After Step 3.5 that file points at
+# models/yolo26n_local_openvino_model and the 8 classes below.
 
 # Canonical 8-class taxonomy (IDs 0..7). Every label file and report uses this exact order.
 classes:
@@ -129,6 +130,31 @@ baseline:
   manifest_csv: data/phase3/test_set/manifest.csv
   report_json: outputs/phase3/baseline_report.json
   report_md: outputs/phase3/baseline_report.md
+
+# Step 3.4 held-out evaluation of the fine-tuned model. Baseline reports stay frozen.
+eval:
+  weights: outputs/phase3/yolo26n_local/weights/best.pt
+  imgsz: 640
+  device: cpu
+  eval_confidence: 0.001
+  operating_confidence: 0.25
+  iou_threshold: 0.50
+  # Same-class overlap below iou_threshold and at least this IoU is localization, not a miss.
+  localization_iou_min: 0.10
+  images_dir: data/phase3/test_set/images
+  labels_dir: data/phase3/test_set/labels
+  manifest_csv: data/phase3/test_set/manifest.csv
+  report_json: outputs/phase3/finetuned_report.json
+  report_md: outputs/phase3/finetuned_report.md
+  report_title: Phase 3 Fine-tuned Evaluation Report
+  baseline_report_json: outputs/phase3/baseline_report.json
+  failures_dir: outputs/phase3/failures
+  failures_json: outputs/phase3/failures/failures.json
+  max_failures: 50
+  rare_classes:
+    - rickshaw
+    - qingqi
+    - ambulance
 
 # Step 3.2 local train/val conversion and split checks. IDD is added later on Colab.
 dataset:

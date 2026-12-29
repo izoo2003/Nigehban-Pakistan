@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from traffic.config import load_config
 from traffic.detection.detector import Detector
 from traffic.detection.draw import draw_detections
+from traffic.detection.filters import apply_live_filters
 from traffic.ingest.video_reader import probe_video, read_frames
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -58,7 +59,9 @@ def main() -> None:
         config.video.path, stride, config.video.resize_width, samples
     ):
         started = time.perf_counter()
-        detections = detector.detect(frame.image)
+        detections = apply_live_filters(
+            detector.detect(frame.image), frame.image, detection
+        )
         elapsed_ms = (time.perf_counter() - started) * 1000
 
         counts = Counter(d.class_name for d in detections)

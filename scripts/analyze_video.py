@@ -29,6 +29,7 @@ from traffic.analytics.wrong_way import (
 )
 from traffic.config import PipelineConfig, load_config
 from traffic.detection.detector import Detector
+from traffic.detection.filters import apply_live_filters
 from traffic.events.models import EventType
 from traffic.events.recorder import EventRecorder
 from traffic.events.writer import JsonlEventWriter, save_evidence_frame
@@ -203,7 +204,10 @@ def main() -> None:
             for frame in read_frames(
                 config.video.path, stride, config.video.resize_width, max_frames
             ):
-                tracks = tracker.update(detector.detect(frame.image), frame.timestamp_s)
+                detections = apply_live_filters(
+                    detector.detect(frame.image), frame.image, config.detection
+                )
+                tracks = tracker.update(detections, frame.timestamp_s)
                 crossings = counter.update(tracks, frame.timestamp_s)
 
                 projected: dict[int, Point] = {}

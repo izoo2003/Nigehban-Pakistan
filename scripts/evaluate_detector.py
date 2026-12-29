@@ -50,20 +50,36 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--manifest", default=None, type=Path)
     parser.add_argument("--report-json", default=None, type=Path)
     parser.add_argument("--report-md", default=None, type=Path)
-    parser.add_argument("--title", default="Phase 3 Baseline Evaluation Report")
+    parser.add_argument("--title", default=None)
+    parser.add_argument(
+        "--section",
+        default=None,
+        choices=("eval", "baseline"),
+        help="Config section to read. Defaults to eval when that block exists.",
+    )
     return parser.parse_args()
 
 
-def load_eval_config(path: Path) -> tuple[list[str], dict[str, Any]]:
+def load_eval_config(
+    path: Path, section: str | None = None
+) -> tuple[list[str], dict[str, Any], str]:
     with path.open(encoding="utf-8") as handle:
         raw: dict[str, Any] = yaml.safe_load(handle) or {}
     classes = [str(c) for c in raw.get("classes", [])]
     if not classes:
         raise ValueError(f"No classes defined in {path}")
-    baseline = raw.get("baseline", {})
-    if not isinstance(baseline, dict):
-        raise TypeError(f"Expected 'baseline' mapping in {path}")
-    return classes, baseline
+    if section is None:
+        section = "eval" if isinstance(raw.get("eval"), dict) else "baseline"
+    cfg = raw.get(section, {})
+    if not isinstance(cfg, dict) or not cfg:
+        raise TypeError(f"Expected '{section}' mapping in {path}")
+    default_title = (
+        "Phase 3 Fine-tuned Evaluation Report"
+        if section == "eval"
+        else "Phase 3 Baseline Evaluation Report"
+    )
+    title = str(cfg.get("report_title") or default_title)
+    return classes, cfg, title
 
 
 def collect_entries(
@@ -158,7 +174,7 @@ def discover_supported_classes(weights: Path, canonical_classes: list[str]) -> l
 
 def main() -> None:
     args = parse_args()
-    canonical_classes, cfg = load_eval_config(args.config)
+    canonical_classes, cfg, cfg_title = load_eval_config(args.config, args.section)
     canonical_id_by_name = {name: idx for idx, name in enumerate(canonical_classes)}
 
     weights = args.weights or Path(cfg["weights"])
@@ -235,7 +251,7 @@ def main() -> None:
         encoding="utf-8",
     )
     report_md.write_text(
-        format_markdown_report(summary, args.title, metadata),
+        format_markdown_report(summary, args.title or cfg_title, metadata),
         encoding="utf-8",
     )
 

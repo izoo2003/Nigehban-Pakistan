@@ -118,6 +118,7 @@ def test_valid_config_loads(tmp_path: Path) -> None:
     assert config.detection.confidence == 0.25
     assert config.detection.imgsz == 640
     assert config.detection.device == "cpu"
+    assert config.detection.drop_edge_blobs.enabled is False
     assert config.debug.detections_dir == Path("outputs/detections")
     assert config.debug.sample_frames == 10
     assert config.benchmark.models == (
@@ -205,6 +206,19 @@ def test_invalid_tracking_values_are_rejected(tmp_path: Path, key: str, value: A
     data = _base()
     data["tracking"][key] = value
     with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
+def test_invalid_drop_edge_blobs_edge_is_rejected(tmp_path: Path) -> None:
+    data = _base()
+    data["detection"]["drop_edge_blobs"] = {
+        "enabled": True,
+        "edge": "middle",
+        "max_gap_fraction": 0.02,
+        "min_bottom_fraction": 0.92,
+        "min_area_fraction": 0.10,
+    }
+    with pytest.raises(ConfigError, match="drop_edge_blobs.edge"):
         load_config(_write(tmp_path, data))
 
 
@@ -485,7 +499,17 @@ def test_missing_config_file_is_rejected(tmp_path: Path) -> None:
 
 def test_repo_config_loads() -> None:
     config = load_config(Path(__file__).resolve().parents[1] / "configs" / "pipeline.yaml")
-    assert config.detection.classes == ("car", "motorcycle", "bus", "truck")
+    assert config.detection.weights == Path("models/yolo26n_local_openvino_model")
+    assert config.detection.classes == (
+        "car",
+        "motorcycle",
+        "bus",
+        "truck",
+        "rickshaw",
+        "qingqi",
+        "van",
+        "ambulance",
+    )
     assert config.counting.positive_direction == "leftward"
     assert config.counting.negative_direction == "rightward"
     assert config.counting.recount_cooldown_seconds == 1.0
@@ -493,3 +517,8 @@ def test_repo_config_loads() -> None:
     assert len(config.calibration.image_points) == 4
     assert len(config.wrong_way.lanes) == 2
     assert config.wrong_way.road_type == "two_way"
+    assert config.detection.drop_edge_blobs.enabled is True
+    assert config.detection.drop_edge_blobs.edge == "left"
+    assert config.detection.drop_edge_blobs.max_gap_fraction == 0.02
+    assert config.detection.drop_edge_blobs.min_bottom_fraction == 0.92
+    assert config.detection.drop_edge_blobs.min_area_fraction == 0.10

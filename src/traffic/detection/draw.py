@@ -8,7 +8,12 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from traffic.detection.compare import Box
 from traffic.detection.detector import Detection
+
+GT_BOX_COLOR: tuple[int, int, int] = (40, 180, 40)
+PRED_BOX_COLOR: tuple[int, int, int] = (40, 40, 220)
+HIGHLIGHT_BOX_COLOR: tuple[int, int, int] = (0, 165, 255)
 
 _PALETTE: tuple[tuple[int, int, int], ...] = (
     (56, 56, 255),
@@ -59,3 +64,33 @@ def draw_labeled_box(
         1,
         cv2.LINE_AA,
     )
+
+
+def draw_eval_overlay(
+    image: NDArray[np.uint8],
+    ground_truth: Sequence[tuple[Box, str]],
+    predictions: Sequence[tuple[Box, str, float]],
+    highlight_gt: Box | None = None,
+    highlight_pred: Box | None = None,
+    caption: str = "",
+) -> NDArray[np.uint8]:
+    """Draw GT (green), predictions (red), and the ranked failure in orange."""
+    canvas = image.copy()
+    for xyxy, class_name in ground_truth:
+        color = HIGHLIGHT_BOX_COLOR if highlight_gt == xyxy else GT_BOX_COLOR
+        draw_labeled_box(canvas, xyxy, f"GT {class_name}", color)
+    for xyxy, class_name, confidence in predictions:
+        color = HIGHLIGHT_BOX_COLOR if highlight_pred == xyxy else PRED_BOX_COLOR
+        draw_labeled_box(canvas, xyxy, f"{class_name} {confidence:.2f}", color)
+    if caption:
+        cv2.putText(
+            canvas,
+            caption,
+            (8, 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    return canvas

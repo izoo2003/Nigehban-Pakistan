@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from traffic.config import load_config
 from traffic.detection.detector import Detector
+from traffic.detection.filters import apply_live_filters
 from traffic.ingest.video_reader import Frame, probe_video, read_frames
 from traffic.tracking.draw import draw_tracks
 from traffic.tracking.stats import TrackStats, TrackSummary
@@ -111,7 +112,9 @@ def main() -> None:
         for frame in read_frames(
             config.video.path, stride, config.video.resize_width, max_frames
         ):
-            detections = detector.detect(frame.image)
+            detections = apply_live_filters(
+                detector.detect(frame.image), frame.image, d
+            )
             tracks = tracker.update(detections, frame.timestamp_s)
             stats.update(tracks, frame.timestamp_s * config.video.time_scale)
             detections_total += len(detections)

@@ -19,6 +19,7 @@ from traffic.analytics.line import Point, to_pixels
 from traffic.analytics.topdown import TopDownLane, render_topdown_plot
 from traffic.config import load_config
 from traffic.detection.detector import Detector
+from traffic.detection.filters import apply_live_filters
 from traffic.ingest.video_reader import VideoInfo, probe_video, read_frames
 from traffic.tracking.tracker import VehicleTracker
 
@@ -95,7 +96,10 @@ def main() -> None:
     for frame in read_frames(
         config.video.path, config.video.stride, config.video.resize_width, max_frames
     ):
-        tracks = tracker.update(detector.detect(frame.image), frame.timestamp_s)
+        detections = apply_live_filters(
+            detector.detect(frame.image), frame.image, config.detection
+        )
+        tracks = tracker.update(detections, frame.timestamp_s)
         for track in tracks:
             trajectories[track.track_id].append(
                 homography.project_box(track.detection.xyxy)

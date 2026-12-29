@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from traffic.detection.detector import Detection, resolve_class_ids
-from traffic.detection.draw import draw_detections
+from traffic.detection.draw import draw_detections, draw_eval_overlay
 
 COCO_SUBSET = {0: "person", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
 
@@ -38,3 +38,17 @@ def test_draw_detections_with_no_detections_matches_input() -> None:
     drawn = draw_detections(image, [])
     assert drawn is not image
     assert np.array_equal(drawn, image)
+
+
+def test_draw_eval_overlay_returns_changed_copy() -> None:
+    image = np.zeros((80, 80, 3), dtype=np.uint8)
+    drawn = draw_eval_overlay(
+        image,
+        ground_truth=[((10.0, 10.0, 40.0, 40.0), "car")],
+        predictions=[((12.0, 12.0, 42.0, 42.0), "van", 0.81)],
+        highlight_gt=(10.0, 10.0, 40.0, 40.0),
+        caption="#1 miss car (day)",
+    )
+    assert drawn.shape == image.shape
+    assert drawn.any()
+    assert not image.any()

@@ -8,13 +8,19 @@ import pytest
 
 from traffic.detection.metrics import (
     BACKGROUND_LABEL,
+    FAILURE_CLASS_MISMATCH,
+    FAILURE_FALSE_POSITIVE,
+    FAILURE_LOCALIZATION,
+    FAILURE_MISS,
     GroundTruthBox,
     ImageEvalSample,
     PredictedBox,
+    collect_failures,
     compute_ap,
     evaluate_dataset,
     format_markdown_report,
     load_yolo_labels,
+    rank_failures,
     summary_to_dict,
     yolo_to_xyxy,
 )
@@ -210,3 +216,65 @@ def test_evaluate_dataset_baseline_missing_classes_and_day_night_breakdown() -> 
     assert "# Baseline Test" in md
     assert "Day vs Night Breakdown" in md
     assert "| rickshaw |" in md
+
+
+def test_collect_failures_finds_miss_mismatch_fp_and_localization() -> None:
+    samples = [
+        ImageEvalSample(
+            image_id="img1",
+            lighting="day",
+            ground_truth=(
+                GroundTruthBox((0.0, 0.0, 40.0, 40.0), 0, "car"),
+                GroundTruthBox((50.0, 50.0, 90.0, 90.0), 4, "rickshaw"),
+                GroundTruthBox((100.0, 0.0, 140.0, 40.0), 6, "van"),
+                GroundTruthBox((150.0, 0.0, 190.0, 40.0), 1, "motorcycle"),
+            ),
+            predictions=(
+                PredictedBox((0.0, 0.0, 40.0, 16.0), 0.90, 0, "car"),  # IoU 0.40 loc
+                PredictedBox((50.0, 50.0, 90.0, 90.0), 0.88, 3, "truck"),  # mismatch
+                PredictedBox((200.0, 200.0, 240.0, 240.0), 0.95, 0, "car"),  # FP
+                PredictedBox((10.0, 10.0, 20.0, 20.0), 0.10, 1, "motorcycle"),  # below conf
+            ),
+        )
+    ]
+
+    failures = collect_failures(samples, operating_confidence=0.25, iou_threshold=0.50)
+    by_type = {failure.failure_type: failure for failure in failures}
+    assert set(by_type) == {
+        FAILURE_LOCALIZATION,
+        FAILURE_CLASS_MISMATCH,
+        FAILURE_FALSE_POSITIVE,
+        FAILURE_MISS,
+    }
+    assert by_type[FAILURE_LOCALIZATION].class_name == "car"
+    assert by_type[FAILURE_CLASS_MISMATCH].class_name == "rickshaw"
+    assert by_type[FAILURE_CLASS_MISMATCH].pred_class_name == "truck"
+    assert by_type[FAILURE_MISS].class_name in {"van", "motorcycle"}
+    assert by_type[FAILURE_FALSE_POSITIVE].class_name == "car"
+
+
+def test_rank_failures_prefers_misses_then_rare_classes_on_ties() -> None:
+    samples = [
+        ImageEvalSample(
+            image_id="img_common",
+            lighting="night",
+            ground_truth=(GroundTruthBox((0.0, 0.0, 20.0, 20.0), 0, "car"),),
+            predictions=(),
+        ),
+        ImageEvalSample(
+            image_id="img_rare",
+            lighting="day",
+            ground_truth=(GroundTruthBox((0.0, 0.0, 20.0, 20.0), 4, "rickshaw"),),
+            predictions=(
+                PredictedBox((80.0, 80.0, 100.0, 100.0), 0.99, 0, "car"),
+            ),
+        ),
+    ]
+    ranked = rank_failures(
+        collect_failures(samples),
+        rare_classes=("rickshaw", "qingqi", "ambulance"),
+        max_failures=2,
+    )
+    assert [failure.failure_type for failure in ranked] == [FAILURE_MISS, FAILURE_MISS]
+    assert ranked[0].class_name == "rickshaw"
+    assert ranked[1].class_name == "car"

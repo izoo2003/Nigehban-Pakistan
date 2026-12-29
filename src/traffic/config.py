@@ -24,12 +24,24 @@ class VideoConfig:
 
 
 @dataclass(frozen=True)
+class EdgeBlobFilterConfig:
+    """Drop large boxes that sit on one frame edge and reach the bottom."""
+
+    enabled: bool
+    edge: str
+    max_gap_fraction: float
+    min_bottom_fraction: float
+    min_area_fraction: float
+
+
+@dataclass(frozen=True)
 class DetectionConfig:
     weights: Path
     classes: tuple[str, ...]
     confidence: float
     imgsz: int
     device: str
+    drop_edge_blobs: EdgeBlobFilterConfig
 
 
 @dataclass(frozen=True)
@@ -231,6 +243,45 @@ def _parse_detection(detection: dict[str, Any]) -> DetectionConfig:
         confidence=float(confidence),
         imgsz=_positive_int(detection, "detection", "imgsz", default=640),
         device=device,
+        drop_edge_blobs=_parse_edge_blob_filter(detection.get("drop_edge_blobs")),
+    )
+
+
+def _parse_edge_blob_filter(raw: Any) -> EdgeBlobFilterConfig:
+    if raw is None:
+        return EdgeBlobFilterConfig(
+            enabled=False,
+            edge="left",
+            max_gap_fraction=0.02,
+            min_bottom_fraction=0.92,
+            min_area_fraction=0.10,
+        )
+    if not isinstance(raw, dict):
+        raise ConfigError("detection.drop_edge_blobs must be a mapping or omitted")
+
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(
+            f"detection.drop_edge_blobs.enabled must be a boolean, got {enabled!r}"
+        )
+    edge = raw.get("edge", "left")
+    if edge not in {"left", "right", "top", "bottom"}:
+        raise ConfigError(
+            "detection.drop_edge_blobs.edge must be left, right, top or bottom, "
+            f"got {edge!r}"
+        )
+    return EdgeBlobFilterConfig(
+        enabled=enabled,
+        edge=str(edge),
+        max_gap_fraction=_unit_interval(
+            raw, "detection.drop_edge_blobs", "max_gap_fraction", 0.02
+        ),
+        min_bottom_fraction=_unit_interval(
+            raw, "detection.drop_edge_blobs", "min_bottom_fraction", 0.92
+        ),
+        min_area_fraction=_unit_interval(
+            raw, "detection.drop_edge_blobs", "min_area_fraction", 0.10
+        ),
     )
 
 
@@ -565,6 +616,15 @@ def _fraction(section: dict[str, Any], name: str, key: str, default: float) -> f
     value = section.get(key, default)
     if not _is_number(value) or not 0 < value < 1:
         raise ConfigError(f"{name}.{key} must be between 0 and 1, got {value!r}")
+    return float(value)
+
+
+def _unit_interval(
+    section: dict[str, Any], name: str, key: str, default: float
+) -> float:
+    value = section.get(key, default)
+    if not _is_number(value) or not 0 <= value <= 1:
+        raise ConfigError(f"{name}.{key} must be from 0 to 1, got {value!r}")
     return float(value)
 
 

@@ -20,6 +20,7 @@ from traffic.analytics.draw import draw_counting
 from traffic.analytics.line import to_pixels
 from traffic.config import CountingConfig, load_config
 from traffic.detection.detector import Detector
+from traffic.detection.filters import apply_live_filters
 from traffic.ingest.video_reader import Frame, VideoInfo, probe_video, read_frames
 from traffic.tracking.draw import draw_tracks
 from traffic.tracking.tracker import VehicleTracker
@@ -139,7 +140,10 @@ def main() -> None:
         for frame in read_frames(
             config.video.path, stride, config.video.resize_width, max_frames
         ):
-            tracks = tracker.update(detector.detect(frame.image), frame.timestamp_s)
+            detections = apply_live_filters(
+                detector.detect(frame.image), frame.image, detection
+            )
+            tracks = tracker.update(detections, frame.timestamp_s)
             for crossing in counter.update(tracks, frame.timestamp_s):
                 log_crossing(crossing)
             canvas = draw_tracks(frame.image, tracks)

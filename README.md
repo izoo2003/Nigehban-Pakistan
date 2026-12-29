@@ -4,11 +4,11 @@ Traffic analytics on a local video: detect vehicles, track stable IDs, count lin
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
-This README records the Phase 1 and Phase 2 methods and the numbers measured on the development PC. Later phases (local fine-tune, API/dashboard, scaling) are planned and are not implemented yet.
+This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Later phases (API/dashboard, scaling) are planned and are not implemented yet.
 
 ## Status
 
-Phase 1 (steps 1.1 to 1.6) and Phase 2 (steps 2.1 to 2.5) are implemented and verified:
+Phase 1 (steps 1.1 to 1.6), Phase 2 (steps 2.1 to 2.5), and Phase 3 (steps 3.1 to 3.5) are implemented and verified:
 
 Phase 1:
 1. Project setup
@@ -24,6 +24,13 @@ Phase 2:
 3. Source-timestamp per-track speed estimation (`scripts/evaluate_speed.py`)
 4. Lane-polygon wrong-way detection with N-consistent-frame filtering (`scripts/evaluate_wrong_way.py`)
 5. Deduplicated typed JSONL events with JPEG evidence frames (`scripts/analyze_video.py`)
+
+Phase 3:
+1. Hand-labelled 90-frame local test set and pretrained baseline
+2. Local train/val/test split by source, with CVAT/YOLO labels
+3. YOLO26n fine-tune on Colab from `models/yolo26n.pt`
+4. Held-out mAP, day vs night, and error analysis
+5. OpenVINO export and config switch to the 8-class local model
 
 Phase 2 exit items:
 
@@ -52,7 +59,7 @@ A box on one frame is not a count. The same vehicle appears in many frames. Trac
 ```
 video file
   -> read one frame at a time (stride and resize from YAML)
-  -> YOLO26n, classes car / motorcycle / bus / truck
+  -> YOLO26n local OpenVINO, classes car / motorcycle / bus / truck / rickshaw / qingqi / van / ambulance
   -> ByteTrack, stable IDs
   -> bottom-center anchor -> road meters (homography)
   -> per-track speed (source-timestamp window) + lane wrong-way check
@@ -85,7 +92,7 @@ All numbers in this README were measured on:
 - Intel HD Graphics 530
 - No NVIDIA GPU and no CUDA
 
-Inference is on the CPU. PyTorch is the CPU build. OpenVINO also runs on the CPU. The machine does not train models. Training, when Phase 3 starts, is planned for Kaggle or Colab.
+Inference is on the CPU. PyTorch is the CPU build. OpenVINO also runs on the CPU. The machine does not train models. Phase 3 training ran on Colab.
 
 Video is read one frame at a time. The whole clip is not loaded into memory. The benchmark script is the exception that keeps a fixed set of already-read frames in RAM so both backends see the same images: 210 frames of `(540, 960, 3)`, 327 MB, on the 2026-12-19 run.
 
@@ -139,8 +146,10 @@ Use the CPU build of PyTorch. This PC has no CUDA GPU.
 
 Weights and outputs are gitignored:
 
-- `models/yolo26n.pt` — detector weights. If the file is missing, Ultralytics can download it on the first detection run.
-- `models/yolo26n_openvino_model/` — created by the export script
+- `models/yolo26n.pt` — pretrained detector weights used as the Phase 3 baseline. If the file is missing, Ultralytics can download it on the first detection run.
+- `models/yolo26n_openvino_model/` — Phase 1 OpenVINO export of the pretrained model
+- `models/yolo26n_local.pt` — fine-tuned 8-class weights copied from `outputs/phase3/yolo26n_local/weights/best.pt`
+- `models/yolo26n_local_openvino_model/` — live OpenVINO export of the fine-tuned model
 - `data/` — the video
 - `outputs/` — sample frames and annotated videos
 
@@ -186,7 +195,7 @@ python scripts/detect_samples.py
 
 Saves 10 annotated frames under `outputs/detections/`.
 
-Settings: YOLO26n, `imgsz` 640, confidence 0.25, classes `car`, `motorcycle`, `bus`, `truck`, device `cpu`. Frames are resized to width 960 before inference. The model letterboxes its input to the configured image size.
+Historical Phase 1 settings: pretrained YOLO26n, `imgsz` 640, confidence 0.25, classes `car`, `motorcycle`, `bus`, `truck`, device `cpu`. After Phase 3.5 the live pipeline uses the fine-tuned 8-class OpenVINO model. Frames are resized to width 960 before inference. The model letterboxes its input to the configured image size.
 
 2026-12-19 result:
 
@@ -213,7 +222,7 @@ The first call is slow because the model loads and the first graph runs. Later f
 python scripts/export_openvino.py
 ```
 
-Exports `models/yolo26n.pt` to OpenVINO FP32 at `imgsz` 640, static input `640x640`.
+Exports the weights named in `configs/pipeline.yaml` to OpenVINO FP32 at `imgsz` 640, static input `640x640`. The 2026-12-19 numbers below are the pretrained export. Phase 3.5 exported `models/yolo26n_local.pt` to `models/yolo26n_local_openvino_model/`.
 
 2026-12-19 result:
 
@@ -505,6 +514,48 @@ Streams the clip once and writes:
 
 2026-12-22 result (300 s, 4500 frames, stride 2): 375.5 s (**12.0 FPS**), **138 unique events**, all `line_crossing` (59 leftward, 79 rightward), **0** `wrong_way`, **0** `overspeed`, 0 duplicate event IDs.
 
+## Phase 3 results
+
+Held-out test set: 90 frames, 227 boxes, 50 day CCTV from `traffic stable.mp4` and 40 night dashcam. Same thresholds as the baseline: CPU, `imgsz` 640, eval confidence 0.001, operating confidence 0.25, IoU 0.50. Colab val mAP50 0.87883 is not the test score.
+
+| Metric | Baseline YOLO26n | Fine-tuned `best.pt` |
+| --- | ---: | ---: |
+| mAP@0.50 present classes | 0.2641 | 0.3423 |
+| mAP@0.50:0.95 present classes | 0.2015 | 0.2620 |
+| Day mAP@0.50 | 0.3624 | 0.3202 |
+| Night mAP@0.50 | 0.3262 | 0.3985 |
+
+| Class | GT | Baseline AP@0.50 | Fine-tuned AP@0.50 |
+| --- | ---: | ---: | ---: |
+| car | 86 | 0.7854 | 0.7051 |
+| motorcycle | 69 | 0.7154 | 0.7388 |
+| bus | 0 | 0.0000 | 0.0000 |
+| truck | 3 | 0.3477 | 0.0000 |
+| rickshaw | 5 | 0.0000 | 0.8020 |
+| qingqi | 2 | 0.0000 | 0.0337 |
+| van | 61 | 0.0000 | 0.1163 |
+| ambulance | 1 | 0.0000 | 0.0000 |
+
+Phase 3 exit items:
+
+| Exit item | Status |
+| --- | --- |
+| Fine-tuned model beats the baseline on the same held-out test set | Done. Present-class mAP@0.50 rose from 0.2641 to 0.3423. |
+| Rickshaw and Qingqi are detected as their own classes | Done, with a Qingqi limit. Rickshaw AP@0.50 is 0.8020. Qingqi AP@0.50 is 0.0337: the class fires, and false Qingqi boxes are common. |
+| Results table is in the README | Done. This section. |
+
+2026-12-29 deploy measurements after switching `configs/pipeline.yaml` to `models/yolo26n_local_openvino_model`:
+
+- OpenVINO export: 6.7 s, folder 10.0 MB, files `metadata.yaml`, `yolo26n_local.bin`, `yolo26n_local.xml`, 8 classes
+- Benchmark run 1, 200 timed frames: PyTorch 70.5 ms / 14.2 FPS; OpenVINO 120.6 ms / 8.3 FPS; agreement 87.0% of PyTorch boxes found, mean matched IoU 0.980
+- Benchmark run 2: PyTorch 114.8 ms / 8.7 FPS; OpenVINO 126.7 ms / 7.9 FPS; same 87.0% agreement
+- Counting, 60 s, 900 frames: 134.3 s, **6.7 FPS**, **51** crossings (leftward bus 2, car 2, motorcycle 15; rightward bus 2, car 3, motorcycle 24, qingqi 3). The old manual tally on this clip was 29, so the deployed count is high.
+- Analysis, 60 s, 900 frames: 79.4 s, **11.3 FPS**, 51 unique events, all `line_crossing`, 0 `wrong_way`
+- Speed eval after rematching ByteTrack IDs: 5/5 vehicles, median abs error **1.35 km/h**, median rel **9.4%**
+- Wrong-way eval: two-way road, detection off
+
+Reports: `outputs/phase3/baseline_report.md`, `outputs/phase3/finetuned_report.md`, `outputs/phase3/error_analysis.md`.
+
 ## Configuration
 
 Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
@@ -516,11 +567,12 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `video.resize_width` | 960 |
 | `video.max_frames` | null |
 | `video.time_scale` | 1.30 (real time = video time × 1.30) |
-| `detection.weights` | `models/yolo26n.pt` |
-| `detection.classes` | car, motorcycle, bus, truck |
+| `detection.weights` | `models/yolo26n_local_openvino_model` |
+| `detection.classes` | car, motorcycle, bus, truck, rickshaw, qingqi, van, ambulance |
 | `detection.confidence` | 0.25 |
 | `detection.imgsz` | 640 |
 | `detection.device` | cpu |
+| `detection.drop_edge_blobs` | enabled on this camera: drop left-edge boxes with gap ≤ 0.02, bottom ≥ 0.92, area ≥ 0.10 |
 | `tracking.high_confidence` | 0.4 |
 | `tracking.activation_confidence` | 0.4 |
 | `tracking.match_iou` | 0.1 |
@@ -558,13 +610,13 @@ Change the line or lane polygons in the YAML if the camera view changes. Coordin
 
 ## Known limitations
 
-- Rickshaws and Qingqis are often boxed, but the class name is wrong. The model only knows COCO classes. Phase 3 is the planned local fine-tune for rickshaw, Qingqi, and local bus.
+- The fine-tuned model can name rickshaw. Qingqi is also a class, but AP is low and false Qingqi boxes are common. On this CCTV view, large left-edge Qingqi/truck boxes on the pole are dropped by `detection.drop_edge_blobs` before tracking. The parked CCTV van is usually labelled bus, and van almost never fires at confidence 0.25. Ambulance has no train boxes yet.
 - A detector label can flicker between bus, truck, and car on the same vehicle. Counting uses the majority label of the track, which reduces but does not remove that error.
 - ByteTrack can split one vehicle into two IDs, or reuse an ID. The van double count is an example.
 - A box that jitters across the line and back within `counting.recount_cooldown_seconds` (1.0 s) is ignored; slower oscillations past 1.0 s could still count the opposite direction once.
 - About half of the track IDs lasted under 1 second. Many of those are short fragments, not separate vehicles that crossed the line.
 - OpenVINO’s first call is several seconds because the graph is compiled. Timed FPS excludes that warmup.
-- End-to-end counting on this PC was 12.0 FPS, below the camera’s 30 FPS.
+- End-to-end counting on this PC was 12.0 FPS with the pretrained model. After the Phase 3.5 switch, the 2026-12-29 counting run was 6.7 FPS and the 60 s analysis run was 11.3 FPS, both below the camera’s 30 FPS.
 - The counting line, lane polygons, and road homography are specific to this camera view.
 - Speed uses box bottom-centers and is trusted only inside the calibrated quad. A vehicle whose bottom sits outside that quad gets no km/h reading. On the 2026-12-22 real-clock eval, 5/5 vehicles scored with median **1.01 km/h** abs error.
 - This CCTV clip is 1.30× sped up. Durations and speeds use `video.time_scale`; event timestamps stay on the video clock so they still match the player.
@@ -615,7 +667,6 @@ outputs/       gitignored
 
 Not implemented yet:
 
-- Phase 3: fine-tune on local traffic so rickshaw and Qingqi are their own classes
 - Phase 4: events streaming, API, and a dashboard
 - Phase 5: scaling and benchmarks on rented hardware
 

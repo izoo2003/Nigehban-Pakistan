@@ -24,6 +24,11 @@
   - **Measured (2026-12-29):** 2 feeds already saturated. 508 frames in 30.1 s, 16.9 FPS, mean lag 0.162 s, max lag 0.460 s, 390 drops, CPU 91.3%, RAM 513 MB, 29 events from `cam_1` and `cam_2`. Full suite 412 passed, ruff clean.
 
 ## Exit criteria
-- [ ] One documented command starts the demo
-- [ ] Survives a 1-hour run without memory growth
-- [ ] Architecture diagram is in the README
+- [x] One documented command starts the demo
+  - **Done:** `python scripts/start_demo.py` starts Redis if needed, then `store_events.py`, `serve_api.py`, and the single-camera `analyze_video.py`. Ctrl+C stops those child processes. `run_feeds.py` stays the load test.
+  - **Measured (2026-12-31):** `GET /` returned 200 with the Traffic dashboard HTML. `GET /cameras` returned `cctv_main`. The page showed Live and live events. After stop, no demo processes remained and port 8000 was closed.
+- [x] Survives a 1-hour run without memory growth
+  - **Done:** `python scripts/soak_demo.py` runs the same demo processes for `soak.duration_seconds` (3600). The pipeline loops the clip, forgets tracks unseen longer than `tracking.lost_track_seconds`, and does not write the annotated video or top-down plot. `python scripts/start_demo.py` still runs the 60 s demo.
+  - **Measured (2026-12-31):** 3600.2 s. SQLite events 715 -> 2013. Last logged progress 31800 frames at video t=2120.1 s, 8.9 FPS. `/`, `/cameras` and `/counts` returned 200 at the end. RSS early/late median MB: `analyze_video` 466.7/245.7, `store_events` 37.5/18.2, `serve_api` 68.7/66.0, Memurai 12.8/12.8. Peak pipeline RSS 477.4 MB. Late RSS was lower than early RSS. After stop, no demo processes remained and port 8000 was closed. Report: `outputs/phase4/soak_report.md`.
+- [x] Architecture diagram is in the README
+  - **Done:** `README.md` has a mermaid diagram of the demo processes: `analyze_video.py` publishes to Redis, `store_events.py` writes SQLite, and `serve_api.py` serves REST from SQLite plus live WebSocket events from a separate Redis group.

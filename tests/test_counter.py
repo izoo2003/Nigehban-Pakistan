@@ -146,6 +146,17 @@ def test_track_that_never_reaches_the_line_is_absent() -> None:
     assert counter.totals() == {}
 
 
+def test_drop_track_forgets_position_but_keeps_the_crossing_total() -> None:
+    counter = _counter()
+    counter.update([_track(1, 30.0)], 0.0)
+    crossed = counter.update([_track(1, -30.0)], 1.0)
+    assert len(crossed) == 1
+    counter.drop_track(1)
+    # After a drop the same ID is a new sighting, so this frame cannot count.
+    assert counter.update([_track(1, 30.0)], 2.0) == []
+    assert counter.totals() == {("car", "leftward"): 1}
+
+
 def test_draw_counting_leaves_the_frame_unchanged() -> None:
     image: NDArray[np.uint8] = np.zeros((120, 80, 3), dtype=np.uint8)
     original = image.copy()

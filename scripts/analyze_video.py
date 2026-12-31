@@ -36,7 +36,14 @@ from traffic.events.models import EventType, TrafficEvent
 from traffic.events.publisher import EventPublisher
 from traffic.events.recorder import EventRecorder, new_run_id
 from traffic.events.writer import JsonlEventWriter, save_evidence_frame
-from traffic.ingest.video_reader import Frame, VideoInfo, probe_video, read_frames
+from traffic.ingest.video_reader import (
+    Frame,
+    VideoInfo,
+    probe_video,
+    read_frames,
+    read_frames_looped,
+)
+from traffic.tracking.expiry import expired_track_ids
 from traffic.tracking.tracker import VehicleTracker
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -59,6 +66,17 @@ def parse_args() -> argparse.Namespace:
         default=None,
         type=Path,
         help="Override detection.weights (e.g. models/yolo26n_openvino_model).",
+    )
+    parser.add_argument(
+        "--soak",
+        action="store_true",
+        help="Loop the clip, prune finished tracks, and skip video and top-down output.",
+    )
+    parser.add_argument(
+        "--wall-seconds",
+        default=None,
+        type=float,
+        help="With --soak, stop after this many wall-clock seconds.",
     )
     return parser.parse_args()
 
@@ -170,8 +188,24 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
     processed_fps = info.fps / stride
     width, height = frame_size(info, config.video.resize_width)
 
-    max_seconds = args.seconds if args.seconds is not None else config.events.max_seconds
-    max_frames = None if max_seconds is None else math.ceil(max_seconds * processed_fps)
+    if args.soak:
+        max_frames = None
+        wall_seconds = (
+            args.wall_seconds
+            if args.wall_seconds is not None
+            else config.soak.duration_seconds
+        )
+        if wall_seconds <= 0:
+            raise ValueError(f"--wall-seconds must be > 0, got {wall_seconds!r}")
+    else:
+        max_seconds = (
+            args.seconds if args.seconds is not None else config.events.max_seconds
+        )
+        max_frames = None if max_seconds is None else math.ceil(max_seconds * processed_fps)
+        wall_seconds = None
+    write_video = not args.soak
+    write_topdown = not args.soak
+    prune_tracks = args.soak
 
     line_start = to_pixels(config.counting.line.start, width, height)
     line_end = to_pixels(config.counting.line.end, width, height)
@@ -226,9 +260,20 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
 
     trajectories: dict[int, list[Point]] = defaultdict(list)
     track_classes: dict[int, Counter[str]] = defaultdict(Counter)
+    last_seen_s: dict[int, float] = {}
     writer: cv2.VideoWriter | None = None
     processed = 0
     started = time.perf_counter()
+    deadline = None if wall_seconds is None else started + wall_seconds
+    frames = (
+        read_frames_looped(
+            config.video.path, stride, config.video.resize_width, max_frames
+        )
+        if args.soak
+        else read_frames(
+            config.video.path, stride, config.video.resize_width, max_frames
+        )
+    )
 
     logger.info(
         "Phase 2 analysis: %s (%dx%d @ %.2f FPS, stride %d -> %.2f FPS, %s frames) -> %s",
@@ -241,6 +286,11 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
         max_frames or "all",
         config.events.jsonl_path,
     )
+    if args.soak:
+        logger.info(
+            "Soak mode: looping video, pruning finished tracks, wall clock %.1f s",
+            wall_seconds,
+        )
     logger.info("Road type: %s", config.wrong_way.road_type)
     logger.info(
         "Camera %s, run %s, event bus: %s",
@@ -251,9 +301,9 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
 
     with JsonlEventWriter(config.events.jsonl_path, overwrite=True) as jsonl_writer:
         try:
-            for frame in read_frames(
-                config.video.path, stride, config.video.resize_width, max_frames
-            ):
+            for frame in frames:
+                if deadline is not None and time.perf_counter() >= deadline:
+                    break
                 detections = apply_live_filters(
                     detector.detect(frame.image), frame.image, config.detection
                 )
@@ -263,6 +313,7 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
                 projected: dict[int, Point] = {}
                 observations: list[WrongWayObservation] = []
                 for track in tracks:
+                    last_seen_s[track.track_id] = frame.timestamp_s
                     pix_anchor = anchor(track.detection.xyxy)
                     world_pt = homography.image_to_world(pix_anchor)
                     trajectories[track.track_id].append(world_pt)
@@ -405,9 +456,24 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
                                     limit,
                                 )
 
-                if writer is None:
-                    writer = open_writer(config.events.output_video, processed_fps, canvas)
-                writer.write(canvas)
+                if write_video:
+                    if writer is None:
+                        writer = open_writer(
+                            config.events.output_video, processed_fps, canvas
+                        )
+                    writer.write(canvas)
+                if prune_tracks:
+                    for track_id in expired_track_ids(
+                        last_seen_s,
+                        frame.timestamp_s,
+                        config.tracking.lost_track_seconds,
+                    ):
+                        last_seen_s.pop(track_id, None)
+                        trajectories.pop(track_id, None)
+                        track_classes.pop(track_id, None)
+                        speed_estimator.drop_track(track_id)
+                        counter.drop_track(track_id)
+                        wrong_way.drop_track(track_id)
                 processed += 1
                 if processed % PROGRESS_EVERY == 0:
                     logger.info(
@@ -420,42 +486,47 @@ def run(args: argparse.Namespace, config: PipelineConfig, bus: EventBus) -> None
             if writer is not None:
                 writer.release()
 
-    plotted = {tid: pts for tid, pts in trajectories.items() if len(pts) >= 3}
-    medians = speed_estimator.all_track_medians()
-    labels = {
-        tid: (
-            f"#{tid} {medians[tid]:.0f}km/h"
-            + (" WW" if tid in wrong_way.flagged_track_ids else "")
+    if write_topdown:
+        plotted = {tid: pts for tid, pts in trajectories.items() if len(pts) >= 3}
+        medians = speed_estimator.all_track_medians()
+        labels = {
+            tid: (
+                f"#{tid} {medians[tid]:.0f}km/h"
+                + (" WW" if tid in wrong_way.flagged_track_ids else "")
+            )
+            if tid in medians
+            else f"#{tid}"
+            for tid in plotted
+        }
+        counting_line_m = (
+            homography.image_to_world(line_start),
+            homography.image_to_world(line_end),
         )
-        if tid in medians
-        else f"#{tid}"
-        for tid in plotted
-    }
-    counting_line_m = (
-        homography.image_to_world(line_start),
-        homography.image_to_world(line_end),
-    )
-    topdown = render_topdown_plot(
-        plotted,
-        calibration_quad_m=homography.world_points_m,
-        lanes=topdown_lanes,
-        counting_line_m=counting_line_m,
-        wrong_way_ids=wrong_way.flagged_track_ids,
-        track_labels=labels,
-        title=f"Phase 2 Top-Down Trajectories ({processed} frames, {len(plotted)} tracks)",
-    )
-    config.events.topdown_image.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(config.events.topdown_image), topdown)
+        topdown = render_topdown_plot(
+            plotted,
+            calibration_quad_m=homography.world_points_m,
+            lanes=topdown_lanes,
+            counting_line_m=counting_line_m,
+            wrong_way_ids=wrong_way.flagged_track_ids,
+            track_labels=labels,
+            title=(
+                f"Phase 2 Top-Down Trajectories ({processed} frames, {len(plotted)} tracks)"
+            ),
+        )
+        config.events.topdown_image.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(config.events.topdown_image), topdown)
 
     elapsed = time.perf_counter() - started
     by_type = Counter(ev.event_type.value for ev in recorder.events)
+    video_out = config.events.output_video if write_video else "skipped"
+    topdown_out = config.events.topdown_image if write_topdown else "skipped"
     logger.info(
         "Processed %d frames in %.1f s (%.1f FPS) -> video %s, topdown %s, events %s (%d unique: %s)",
         processed,
         elapsed,
         processed / elapsed if elapsed else 0.0,
-        config.events.output_video,
-        config.events.topdown_image,
+        video_out,
+        topdown_out,
         config.events.jsonl_path,
         len(recorder.events),
         dict(by_type),

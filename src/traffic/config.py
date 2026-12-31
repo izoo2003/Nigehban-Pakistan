@@ -215,6 +215,20 @@ class FeedsConfig:
 
 
 @dataclass(frozen=True)
+class SoakConfig:
+    """Wall-clock demo soak: duration, RSS sampling, and the allowed rise."""
+
+    duration_seconds: float
+    sample_seconds: float
+    warmup_seconds: float
+    compare_window_seconds: float
+    max_rss_rise_mb: float
+    max_rss_rise_percent: float
+    report_path: Path
+    samples_path: Path
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     video: VideoConfig
     detection: DetectionConfig
@@ -228,6 +242,7 @@ class PipelineConfig:
     event_storage: EventStorageConfig
     api: ApiConfig
     feeds: FeedsConfig
+    soak: SoakConfig
     debug: DebugConfig
     benchmark: BenchmarkConfig
 
@@ -265,6 +280,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         event_storage=storage,
         api=api,
         feeds=_parse_feeds(_section(raw, "feeds")),
+        soak=_parse_soak(_section(raw, "soak")),
         debug=_parse_debug(_section(raw, "debug")),
         benchmark=_parse_benchmark(_section(raw, "benchmark")),
     )
@@ -730,6 +746,36 @@ def _parse_feeds(feeds: dict[str, Any]) -> FeedsConfig:
         min_fps_ratio=min_fps_ratio,
         output_dir=_required_path(feeds, name, "output_dir"),
         report_path=_required_path(feeds, name, "report_path"),
+    )
+
+
+def _parse_soak(soak: dict[str, Any]) -> SoakConfig:
+    name = "soak"
+    duration_seconds = _positive_float(soak, name, "duration_seconds", 3600.0)
+    warmup_seconds = _non_negative_float(soak, name, "warmup_seconds", 300.0)
+    compare_window_seconds = _positive_float(
+        soak, name, "compare_window_seconds", 600.0
+    )
+    if warmup_seconds + 2 * compare_window_seconds > duration_seconds:
+        raise ConfigError(
+            "soak.duration_seconds must cover warmup plus two compare windows, "
+            f"got duration {duration_seconds}, warmup {warmup_seconds}, "
+            f"window {compare_window_seconds}"
+        )
+    max_rss_rise_percent = _positive_float(soak, name, "max_rss_rise_percent", 10.0)
+    if max_rss_rise_percent > 100:
+        raise ConfigError(
+            f"soak.max_rss_rise_percent must be <= 100, got {max_rss_rise_percent!r}"
+        )
+    return SoakConfig(
+        duration_seconds=duration_seconds,
+        sample_seconds=_positive_float(soak, name, "sample_seconds", 10.0),
+        warmup_seconds=warmup_seconds,
+        compare_window_seconds=compare_window_seconds,
+        max_rss_rise_mb=_positive_float(soak, name, "max_rss_rise_mb", 80.0),
+        max_rss_rise_percent=max_rss_rise_percent,
+        report_path=_required_path(soak, name, "report_path"),
+        samples_path=_required_path(soak, name, "samples_path"),
     )
 
 

@@ -50,10 +50,14 @@ class SqliteEventStore:
                 raise FileNotFoundError(f"Event database not found: {db_path}")
             # Read-only URI so the API cannot create or change the file.
             uri = db_path.resolve().as_uri() + "?mode=ro"
-            self._connection = sqlite3.connect(uri, uri=True)
+            # FastAPI may open the store on one worker thread and use or close
+            # it on another. SQLite's default same-thread check then raises.
+            self._connection = sqlite3.connect(
+                uri, uri=True, check_same_thread=False
+            )
         else:
             db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._connection = sqlite3.connect(db_path)
+            self._connection = sqlite3.connect(db_path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         try:
             if not readonly:

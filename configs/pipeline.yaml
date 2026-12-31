@@ -178,3 +178,12 @@ feeds:
   min_fps_ratio: 0.5
   output_dir: outputs/phase4/feeds
   report_path: outputs/phase4/feeds_report.md
+soak:
+  duration_seconds: 3600
+  sample_seconds: 10
+  warmup_seconds: 300
+  compare_window_seconds: 600
+  max_rss_rise_mb: 80
+  max_rss_rise_percent: 10
+  report_path: outputs/phase4/soak_report.md
+  samples_path: outputs/phase4/soak_samples.jsonl

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
@@ -127,6 +128,29 @@ def test_readonly_store_can_read_but_not_write(
         assert store.list_events() == [make_event(1)]
         with pytest.raises(sqlite3.OperationalError, match="read-only"):
             store.add([make_event(2)])
+
+
+def test_readonly_store_can_be_queried_from_another_thread(
+    db_path: Path, make_event: MakeEvent
+) -> None:
+    with SqliteEventStore(db_path) as store:
+        store.add([make_event(1)])
+    reader = SqliteEventStore(db_path, readonly=True)
+    cameras: list[str] = []
+    errors: list[Exception] = []
+
+    def read() -> None:
+        try:
+            cameras.extend(reader.list_camera_ids())
+            reader.close()
+        except sqlite3.Error as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    worker.join()
+    assert errors == []
+    assert cameras == ["cam1"]
 
 
 def test_readonly_store_does_not_create_a_missing_file(tmp_path: Path) -> None:

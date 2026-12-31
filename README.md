@@ -4,7 +4,7 @@ Traffic analytics on a local video: detect vehicles, track stable IDs, count lin
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
-This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Phase 4 steps 4.1 to 4.6 are done: the event bus, publisher, SQLite consumer, read-only API, live dashboard, and a multi-feed load test. Phase 4 exit criteria and Phase 5 scaling are not done yet.
+This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Phase 4 is done: the event bus, publisher, SQLite consumer, read-only API, live dashboard, multi-feed load test, one-command demo, 1-hour soak, and the architecture diagram. Phase 5 scaling is not done yet.
 
 ## Status
 
@@ -71,6 +71,30 @@ video file
      -> dashboard live events over WebSocket from a separate Redis consumer group
   -> annotated MP4, top-down trajectory plot, per-class per-direction totals
 ```
+
+## Architecture
+
+The demo is four local processes. The CV pipeline never talks to SQLite or FastAPI. Events move through Redis Streams. Two consumer groups read the same stream: `storage` writes SQLite, and `dashboard` fans live events out over WebSocket. REST reads come from SQLite only.
+
+```mermaid
+flowchart LR
+  startDemo[start_demo.py] --> memurai[Memurai Redis]
+  startDemo --> storeProc[store_events.py]
+  startDemo --> apiProc[serve_api.py]
+  startDemo --> pipeline[analyze_video.py]
+
+  video[Video file] --> pipeline
+  pipeline --> jsonl[JSONL and evidence]
+  pipeline --> memurai
+
+  memurai --> storeProc
+  storeProc --> sqlite[(SQLite events.db)]
+  sqlite --> apiProc
+  memurai --> apiProc
+  apiProc --> dashboard[Dashboard]
+```
+
+`scripts/run_feeds.py` is the multi-feed load test: looped readers, bounded queues, and one shared detector. `scripts/soak_demo.py` runs the same four demo processes for one hour and records RSS.
 
 Phase 1 only (count, no speed or JSONL): `python scripts/count_video.py`. Full Phase 2: `python scripts/analyze_video.py`.
 
@@ -603,6 +627,30 @@ Phase 3 exit items:
 
 Reports: `outputs/phase3/baseline_report.md`, `outputs/phase3/finetuned_report.md`, `outputs/phase3/error_analysis.md`.
 
+## Start the demo
+
+One command starts the single-camera demo:
+
+```powershell
+python scripts/start_demo.py
+```
+
+It checks Redis, starts Memurai if that local service is stopped, starts `store_events.py`, waits until `data/events.db` exists, starts `serve_api.py`, waits until `http://127.0.0.1:8000/` and `/cameras` respond, then starts `analyze_video.py`. Open the printed dashboard URL. Press Ctrl+C to stop the processes this command started. Memurai stays running.
+
+`scripts/run_feeds.py` remains the multi-feed load test. Two feeds already saturate this PC, so the demo uses one camera.
+
+2026-12-31 check: Redis was already reachable. `GET /` returned 200 and the Traffic dashboard HTML. `GET /cameras` returned `cctv_main`. The page showed Live, camera `cctv_main`, and live event rows. On the stop check, the first event of that run was stored, Ctrl+C stopped the child processes, and port 8000 closed.
+
+The 1-hour run is a separate command:
+
+```powershell
+python scripts/soak_demo.py
+```
+
+It starts the same demo processes, loops the clip for `soak.duration_seconds`, samples process RSS, and writes `outputs/phase4/soak_report.md`. Finished tracks are dropped after `tracking.lost_track_seconds`. The 60 s demo command is unchanged.
+
+2026-12-31 soak: 3600.2 s. SQLite events rose from 715 to 2013. Last logged progress was 31800 frames at video t=2120.1 s, 8.9 FPS, so the clip looped. `/`, `/cameras` and `/counts` returned 200 at the end. RSS early/late median MB: pipeline 466.7/245.7, store 37.5/18.2, API 68.7/66.0, Memurai 12.8/12.8. Peak pipeline RSS was 477.4 MB. Late RSS fell; it did not grow. After stop, no demo processes remained and port 8000 closed.
+
 ## Phase 4: event bus (Step 4.1)
 
 `EventBus` in `src/traffic/events/bus.py` is an ordered log of events with two implementations: `InMemoryEventBus` for tests and single-process runs, and `RedisStreamsEventBus`. `create_event_bus` picks one from `event_bus.backend`.
@@ -814,6 +862,13 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `feeds.max_ram_mb` | 6000 |
 | `feeds.max_lag_s` | 2.0 |
 | `feeds.min_fps_ratio` | 0.5 of paced input |
+| `soak.duration_seconds` | 3600 |
+| `soak.sample_seconds` | 10 |
+| `soak.warmup_seconds` | 300 |
+| `soak.compare_window_seconds` | 600 |
+| `soak.max_rss_rise_mb` | 80 |
+| `soak.max_rss_rise_percent` | 10 |
+| `soak.report_path` | `outputs/phase4/soak_report.md` |
 
 Evaluation ground truth (not loaded by the main pipeline): `configs/eval_speed.yaml`, `configs/eval_wrong_way.yaml`.
 
@@ -846,7 +901,7 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Homography, counting line, speed estimator, wrong-way detector, event recorder, count buckets, the read-only API, the dashboard WebSocket, looped frame reading, the drop-oldest queue, and saturation limits are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `run_feeds.py`, `evaluate_*.py`) need the sample clip and weights locally.
+Homography, counting line, speed estimator, wrong-way detector, event recorder, count buckets, the read-only API, the dashboard WebSocket, looped frame reading, the drop-oldest queue, saturation limits, finished-track expiry, and soak RSS comparison are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `run_feeds.py`, `soak_demo.py`, `evaluate_*.py`) need the sample clip and weights locally.
 
 ## Layout
 
@@ -871,6 +926,8 @@ scripts/watch_events.py
 scripts/store_events.py
 scripts/serve_api.py
 scripts/run_feeds.py
+scripts/start_demo.py
+scripts/soak_demo.py
 src/traffic/ingest/
 src/traffic/pipeline/   # shared-detector multi-feed runner
 src/traffic/detection/
@@ -888,7 +945,6 @@ outputs/       gitignored
 
 Not implemented yet:
 
-- Phase 4 exit criteria: one demo command, a 1-hour run, and an architecture diagram
 - Phase 5: scaling and benchmarks on rented hardware
 
 ## Privacy

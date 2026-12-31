@@ -138,6 +138,10 @@ class WrongWayDetector:
     def flagged_track_ids(self) -> set[int]:
         return {alert.track_id for alert in self.alerts}
 
+    def drop_track(self, track_id: int) -> None:
+        """Forget one track's motion state. Past alerts stay flagged."""
+        self._states.pop(track_id, None)
+
     def update(
         self, observations: Sequence[WrongWayObservation], timestamp_s: float
     ) -> list[WrongWayAlert]:

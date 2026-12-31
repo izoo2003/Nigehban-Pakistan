@@ -112,6 +112,10 @@ class LineCounter:
             counts[(crossing.class_name, crossing.direction)] += 1
         return dict(counts)
 
+    def drop_track(self, track_id: int) -> None:
+        """Forget one track's last position. Past crossings stay in the totals."""
+        self._memory.pop(track_id, None)
+
     def _direction(self, previous: Point, current: Point) -> str | None:
         sign = crossing_sign(self._start, self._end, previous, current)
         if sign > 0:

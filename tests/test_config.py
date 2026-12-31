@@ -132,6 +132,16 @@ def _base() -> dict[str, Any]:
             "output_dir": "outputs/phase4/feeds",
             "report_path": "outputs/phase4/feeds_report.md",
         },
+        "soak": {
+            "duration_seconds": 3600,
+            "sample_seconds": 10,
+            "warmup_seconds": 300,
+            "compare_window_seconds": 600,
+            "max_rss_rise_mb": 80,
+            "max_rss_rise_percent": 10,
+            "report_path": "outputs/phase4/soak_report.md",
+            "samples_path": "outputs/phase4/soak_samples.jsonl",
+        },
         "benchmark": {
             "models": ["models/yolo26n.pt", "models/yolo26n_openvino_model"],
             "frames": 200,
@@ -428,6 +438,7 @@ def test_zero_length_counting_line_is_rejected(tmp_path: Path) -> None:
         "event_storage",
         "api",
         "feeds",
+        "soak",
         "debug",
         "benchmark",
     ],
@@ -719,6 +730,48 @@ def test_feeds_max_count_cannot_be_below_start_count(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data))
 
 
+def test_soak_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).soak
+    assert cfg.duration_seconds == 3600
+    assert cfg.sample_seconds == 10
+    assert cfg.warmup_seconds == 300
+    assert cfg.compare_window_seconds == 600
+    assert cfg.max_rss_rise_mb == 80
+    assert cfg.max_rss_rise_percent == 10
+    assert cfg.report_path == Path("outputs/phase4/soak_report.md")
+    assert cfg.samples_path == Path("outputs/phase4/soak_samples.jsonl")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("duration_seconds", 0),
+        ("sample_seconds", 0),
+        ("warmup_seconds", -1),
+        ("compare_window_seconds", 0),
+        ("max_rss_rise_mb", 0),
+        ("max_rss_rise_percent", 0),
+        ("max_rss_rise_percent", 101),
+        ("report_path", ""),
+        ("samples_path", ""),
+    ],
+)
+def test_invalid_soak_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["soak"][key] = value
+    with pytest.raises(ConfigError, match=f"soak.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_soak_duration_must_cover_warmup_and_two_windows(tmp_path: Path) -> None:
+    data = _base()
+    data["soak"]["duration_seconds"] = 1400
+    with pytest.raises(ConfigError, match="soak.duration_seconds"):
+        load_config(_write(tmp_path, data))
+
+
 def test_missing_config_file_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         load_config(tmp_path / "absent.yaml")
@@ -767,3 +820,8 @@ def test_repo_config_loads() -> None:
     assert config.feeds.queue_size == 2
     assert config.feeds.camera_prefix == "cam"
     assert config.feeds.report_path == Path("outputs/phase4/feeds_report.md")
+    assert config.soak.duration_seconds == 3600
+    assert config.soak.warmup_seconds == 300
+    assert config.soak.compare_window_seconds == 600
+    assert config.soak.report_path == Path("outputs/phase4/soak_report.md")
+    assert config.soak.samples_path == Path("outputs/phase4/soak_samples.jsonl")

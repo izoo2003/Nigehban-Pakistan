@@ -1,13 +1,13 @@
 # Progress
 
 Current phase: 4
-Current step: 4.6 complete (multi-feed load test; Phase 4 exit criteria still open)
+Current step: Phase 4 complete (architecture diagram in README; wait for "start phase 5")
 
 ## Checklist
 - [x] Phase 1: Detection and counting (1.1 to 1.6)
 - [x] Phase 2: Speed and wrong-way detection (2.1 to 2.5)
 - [x] Phase 3: Fine-tune on local traffic (3.1 to 3.5)
-- [ ] Phase 4: Events, API and dashboard (4.1 to 4.6)
+- [x] Phase 4: Events, API and dashboard (4.1 to 4.6)
 - [ ] Phase 5: Scaling and benchmarks (5.1 to 5.5)
 
 ## Log
@@ -56,3 +56,6 @@ Current step: 4.6 complete (multi-feed load test; Phase 4 exit criteria still op
 2026-12-29 | 4.4 | Added a read-only FastAPI app (`src/traffic/api/app.py`) over SQLite: `/cameras`, `/events`, `/events/{event_id}`, `/counts`. Count buckets use `emitted_at` UTC (`src/traffic/api/counts.py`). `SqliteEventStore` gained query methods and a read-only open that does not create a missing DB. Added `scripts/serve_api.py` and an `api` config section. New pins: fastapi 0.170.2, uvicorn 0.58.0, httpx 0.29.0. Dashboard and WebSocket left for 4.5. | `tests/test_api.py` and `tests/test_counts.py` passed with the store/config tests (API+counts+store 33 passed). Full suite: pytest 370 passed, ruff clean. Live smoke against `data/events.db`: `/cameras` returned `cctv_main`; `/counts` totalled 102 line crossings in 15 one-minute buckets.
 2026-12-29 | 4.5 | Added a dashboard at `/` with live events over `WS /ws/events` and count charts. The API reads a separate Redis group `dashboard` starting at latest, fans events out to browsers, and still serves REST from SQLite. `create_group` can start at oldest or latest. New pin: websockets 17.4. Check events were deleted afterwards. | pytest 385 passed, ruff clean. Publish-to-WebSocket 18.3 ms; publish-to-page 19 ms. Dashboard showed Live, `cctv_main`, and charts from `data/events.db`.
 2026-12-29 | 4.6 | Added looped readers, a drop-oldest frame queue, and `scripts/run_feeds.py`. One shared detector serves paced feeds. New pin: psutil 7.2.2. Sweep starts at 2 feeds and stops at the first saturation limit. Check events deleted afterwards. | pytest 412 passed, ruff clean. 2 feeds, 30.1 s: 508 frames, 16.9 FPS, mean lag 0.162 s, max lag 0.460 s, 390 drops, CPU 91.3%, RAM 513 MB, 29 events from cam_1 and cam_2. Stopped at 2 feeds because CPU 91.3% >= 90%. Report: `outputs/phase4/feeds_report.md`.
+2026-12-31 | 4 exit | Added `scripts/start_demo.py`. One command checks Redis or starts Memurai, then starts the SQLite consumer, the API, and the single-camera pipeline. Ctrl+C stops the child process trees, including the venv Python stub children. `run_feeds.py` is unchanged. | `GET /` 200 with Traffic dashboard HTML; `GET /cameras` 200 `cctv_main`; dashboard Live with event rows; first check-run event stored; after stop, no demo processes and port 8000 closed. ruff clean.
+2026-12-31 | 4 soak | Added `scripts/soak_demo.py` for a 1-hour wall-clock demo. The pipeline loops the clip, prunes finished tracks after `lost_track_seconds`, and skips video/top-down writes. RSS is compared after warmup. SQLite connections now allow FastAPI worker-thread handoff, after the first hour attempt returned intermittent `/counts` 500s. Default 60 s demo is unchanged. | pytest 433 passed, ruff clean. Soak 3600.2 s: SQLite 715 -> 2013 events, last logged progress 31800 frames at video t=2120.1 s (8.9 FPS), `/`, `/cameras` and `/counts` 200 at the end. RSS early/late median MB: pipeline 466.7/245.7, store 37.5/18.2, API 68.7/66.0, Memurai 12.8/12.8. Peak pipeline 477.4. Late RSS fell; it did not grow. After stop, no demo processes and port 8000 closed.
+2026-12-31 | 4 exit | Added the architecture diagram to `README.md`: demo launcher, pipeline, Redis consumer groups, SQLite, API, and dashboard. | README contains the mermaid diagram. Phase 4 exit criteria are met. Phase 5 waits for "start phase 5".

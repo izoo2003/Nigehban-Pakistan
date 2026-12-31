@@ -130,6 +130,25 @@ def test_track_outside_all_lanes_is_ignored() -> None:
     assert detector.alerts == []
 
 
+def test_drop_track_resets_the_streak_but_keeps_the_alert() -> None:
+    detector = WrongWayDetector(
+        [FAR_LANE],
+        min_consecutive_frames=4,
+        min_step_m=0.2,
+        min_total_distance_m=1.5,
+        opposing_cos_threshold=-0.5,
+    )
+    detector.update([_obs(5, 15.0, 1.5, "car")], 0.0)
+    for step in range(1, 5):
+        detector.update([_obs(5, 15.0 - step * 0.5, 1.5, "car")], step * 0.1)
+    assert detector.flagged_track_ids == {5}
+    detector.drop_track(5)
+    # A dropped ID starts over, so one opposing step is not enough to flag again.
+    assert detector.update([_obs(5, 12.5, 1.5, "car")], 0.5) == []
+    assert detector.update([_obs(5, 12.0, 1.5, "car")], 0.6) == []
+    assert detector.flagged_track_ids == {5}
+
+
 def test_invalid_detector_arguments_are_rejected() -> None:
     with pytest.raises(ValueError):
         WrongWayDetector([])

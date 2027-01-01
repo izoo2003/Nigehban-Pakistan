@@ -9,11 +9,17 @@ from traffic.events.bus import EventBus
 from traffic.events.memory_bus import InMemoryEventBus
 
 REDIS_URL_ENV = "REDIS_URL"
+KAFKA_BOOTSTRAP_ENV = "KAFKA_BOOTSTRAP"
 
 
 def resolve_redis_url(config: EventBusConfig) -> str:
     """Prefer the REDIS_URL environment variable, so passwords stay out of YAML."""
     return os.environ.get(REDIS_URL_ENV) or config.redis_url
+
+
+def resolve_kafka_bootstrap(config: EventBusConfig) -> str:
+    """Prefer KAFKA_BOOTSTRAP, so a remote broker stays out of YAML."""
+    return os.environ.get(KAFKA_BOOTSTRAP_ENV) or config.kafka_bootstrap
 
 
 def create_event_bus(config: EventBusConfig) -> EventBus:
@@ -25,5 +31,11 @@ def create_event_bus(config: EventBusConfig) -> EventBus:
 
         return RedisStreamsEventBus(
             resolve_redis_url(config), config.stream, config.max_length
+        )
+    if config.backend == "kafka":
+        from traffic.events.kafka_bus import KafkaEventBus
+
+        return KafkaEventBus(
+            resolve_kafka_bootstrap(config), config.stream, config.max_length
         )
     raise ValueError(f"Unknown event bus backend: {config.backend!r}")

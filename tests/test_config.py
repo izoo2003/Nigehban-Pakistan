@@ -142,6 +142,91 @@ def _base() -> dict[str, Any]:
             "report_path": "outputs/phase4/soak_report.md",
             "samples_path": "outputs/phase4/soak_samples.jsonl",
         },
+        "profile": {
+            "seconds": 60,
+            "warmup_frames": 10,
+            "stream": "traffic:profile",
+            "group": "profile-storage",
+            "consumer": "profile-storage-1",
+            "db_path": "outputs/phase5/profile_events.db",
+            "jsonl_path": "outputs/phase5/events.jsonl",
+            "evidence_dir": "outputs/phase5/evidence",
+            "output_video": "outputs/phase5/profiled.mp4",
+            "report_path": "outputs/phase5/profile_report.md",
+        },
+        "tensorrt": {
+            "spend_cap_usd": 0,
+            "host": "colab_free",
+            "weights": "models/yolo26n_local.pt",
+            "engine": "models/yolo26n_local_fp16.engine",
+            "imgsz": 640,
+            "max_batch": 8,
+            "batch_sizes": [1, 2, 4, 8],
+            "warmup": 10,
+            "frames": 200,
+            "partial_batch": "run",
+            "report_path": "outputs/phase5/tensorrt_report.md",
+            "eval_report_json": "outputs/phase5/tensorrt_eval.json",
+            "eval_report_md": "outputs/phase5/tensorrt_eval.md",
+            "phase3_map50": 0.3423,
+            "pack_dir": "outputs/phase5/colab_pack",
+        },
+        "backends": {
+            "spend_cap_usd": 0,
+            "host": "colab_free",
+            "pack_dir": "outputs/phase5/backends_pack",
+            "report_path": "outputs/phase5/backends_report.md",
+        },
+        "load_test": {
+            "spend_cap_usd": 0,
+            "host": "colab_free",
+            "feed_counts": [10, 25, 50, 100],
+            "queue_size": 2,
+            "run_seconds": 30,
+            "sample_seconds": 1.0,
+            "camera_prefix": "cam",
+            "max_batch": 8,
+            "partial_batch": "pad",
+            "weights": "models/yolo26n_local.pt",
+            "engine": "models/yolo26n_local_fp16.engine",
+            "imgsz": 640,
+            "start_workers": 1,
+            "max_workers": 2,
+            "gpu_idle_percent": 70,
+            "max_p95_lag_s": 2.0,
+            "max_drop_ratio": 0.5,
+            "min_fps_ratio": 0.5,
+            "output_dir": "outputs/phase5/load_test",
+            "report_path": "outputs/phase5/load_test_report.md",
+            "pack_dir": "outputs/phase5/load_test_pack",
+        },
+        "privacy": {
+            "demo_seconds": 120,
+            "face_weights": "models/face_detection_yunet_2026may.onnx",
+            "plate_weights": "models/license_plate_detector.pt",
+            "plate_class": "license_plate",
+            "face_confidence": 0.6,
+            "face_nms": 0.3,
+            "face_top_k": 5000,
+            "plate_confidence": 0.10,
+            "plate_max_area_fraction": 0.03,
+            "imgsz": 640,
+            "device": "cpu",
+            "box_expand": 1.25,
+            "blur_kernel": 31,
+            "annotated_video": "outputs/phase5/demo_2min_raw.mp4",
+            "jsonl_path": "outputs/phase5/demo_events.jsonl",
+            "evidence_dir": "outputs/phase5/demo_evidence",
+            "topdown_image": "outputs/phase5/demo_topdown.png",
+            "output_video": "outputs/phase5/demo_2min.mp4",
+            "report_path": "outputs/phase5/demo_blur_report.md",
+            "charts_dir": "outputs/phase5/charts",
+            "profile_report": "outputs/phase5/profile_report.md",
+            "tensorrt_report": "outputs/phase5/phase5_tensorrt/tensorrt_report.md",
+            "load_test_report": "outputs/phase5/load_test_report.md",
+            "healthy_drop_ratio": 0.5,
+            "feeds_for_cost": 100,
+        },
         "benchmark": {
             "models": ["models/yolo26n.pt", "models/yolo26n_openvino_model"],
             "frames": 200,
@@ -439,6 +524,8 @@ def test_zero_length_counting_line_is_rejected(tmp_path: Path) -> None:
         "api",
         "feeds",
         "soak",
+        "load_test",
+        "privacy",
         "debug",
         "benchmark",
     ],
@@ -552,6 +639,7 @@ def test_event_bus_values_load(tmp_path: Path) -> None:
     cfg = load_config(_write(tmp_path, _base())).event_bus
     assert cfg.backend == "redis"
     assert cfg.redis_url == "redis://localhost:6379/0"
+    assert cfg.kafka_bootstrap == "127.0.0.1:9092"
     assert cfg.stream == "traffic:events"
     assert cfg.max_length == 10000
     assert cfg.publish_retry_seconds == 5.0
@@ -568,7 +656,7 @@ def test_invalid_camera_id_is_rejected(tmp_path: Path, camera_id: Any) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("backend", "kafka"),
+        ("backend", "nats"),
         ("backend", None),
         ("redis_url", ""),
         ("redis_url", "http://localhost:6379"),
@@ -592,7 +680,9 @@ def test_invalid_event_bus_values_are_rejected(
 
 def test_event_storage_values_load(tmp_path: Path) -> None:
     cfg = load_config(_write(tmp_path, _base())).event_storage
+    assert cfg.backend == "sqlite"
     assert cfg.db_path == Path("data/events.db")
+    assert cfg.timescale_url == "postgresql://traffic@127.0.0.1:5432/traffic"
     assert cfg.group == "storage"
     assert cfg.consumer == "storage-1"
     assert cfg.batch_size == 100
@@ -772,6 +862,199 @@ def test_soak_duration_must_cover_warmup_and_two_windows(tmp_path: Path) -> None
         load_config(_write(tmp_path, data))
 
 
+def test_profile_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).profile
+    assert cfg.seconds == 60
+    assert cfg.warmup_frames == 10
+    assert cfg.stream == "traffic:profile"
+    assert cfg.group == "profile-storage"
+    assert cfg.consumer == "profile-storage-1"
+    assert cfg.db_path == Path("outputs/phase5/profile_events.db")
+    assert cfg.jsonl_path == Path("outputs/phase5/events.jsonl")
+    assert cfg.report_path == Path("outputs/phase5/profile_report.md")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("seconds", 0),
+        ("warmup_frames", -1),
+        ("stream", ""),
+        ("group", ""),
+        ("consumer", ""),
+        ("db_path", ""),
+        ("jsonl_path", ""),
+        ("evidence_dir", ""),
+        ("output_video", ""),
+        ("report_path", ""),
+    ],
+)
+def test_invalid_profile_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["profile"][key] = value
+    with pytest.raises(ConfigError, match=f"profile.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_profile_stream_must_differ_from_event_bus_stream(tmp_path: Path) -> None:
+    data = _base()
+    data["profile"]["stream"] = "traffic:events"
+    with pytest.raises(ConfigError, match="profile.stream"):
+        load_config(_write(tmp_path, data))
+
+
+def test_profile_db_must_differ_from_event_storage_db(tmp_path: Path) -> None:
+    data = _base()
+    data["profile"]["db_path"] = "data/events.db"
+    with pytest.raises(ConfigError, match="profile.db_path"):
+        load_config(_write(tmp_path, data))
+
+
+def test_tensorrt_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).tensorrt
+    assert cfg.spend_cap_usd == 0
+    assert cfg.host == "colab_free"
+    assert cfg.weights == Path("models/yolo26n_local.pt")
+    assert cfg.max_batch == 8
+    assert cfg.partial_batch == "run"
+    assert cfg.phase3_map50 == 0.3423
+    assert cfg.pack_dir == Path("outputs/phase5/colab_pack")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("spend_cap_usd", -1),
+        ("spend_cap_usd", 5),
+        ("host", "runpod"),
+        ("host", ""),
+        ("max_batch", 0),
+        ("imgsz", 0),
+        ("frames", 0),
+        ("warmup", -1),
+        ("partial_batch", "wait"),
+        ("phase3_map50", 1.5),
+        ("weights", ""),
+        ("engine", ""),
+        ("report_path", ""),
+        ("pack_dir", ""),
+    ],
+)
+def test_invalid_tensorrt_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["tensorrt"][key] = value
+    with pytest.raises(ConfigError, match=f"tensorrt.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_load_test_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).load_test
+    assert cfg.spend_cap_usd == 0
+    assert cfg.host == "colab_free"
+    assert cfg.feed_counts == (10, 25, 50, 100)
+    assert cfg.max_batch == 8
+    assert cfg.partial_batch == "pad"
+    assert cfg.start_workers == 1
+    assert cfg.max_workers == 2
+    assert cfg.engine == Path("models/yolo26n_local_fp16.engine")
+    assert cfg.report_path == Path("outputs/phase5/load_test_report.md")
+    assert cfg.pack_dir == Path("outputs/phase5/load_test_pack")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("spend_cap_usd", -1),
+        ("spend_cap_usd", 5),
+        ("host", "runpod"),
+        ("host", ""),
+        ("feed_counts", []),
+        ("feed_counts", [10, 10]),
+        ("feed_counts", [25, 10]),
+        ("feed_counts", [0, 10]),
+        ("queue_size", 0),
+        ("run_seconds", 0),
+        ("max_batch", 0),
+        ("partial_batch", "wait"),
+        ("start_workers", 0),
+        ("max_workers", 0),
+        ("gpu_idle_percent", 0),
+        ("gpu_idle_percent", 101),
+        ("max_p95_lag_s", 0),
+        ("max_drop_ratio", 1.5),
+        ("min_fps_ratio", 1.5),
+        ("weights", ""),
+        ("engine", ""),
+        ("report_path", ""),
+        ("pack_dir", ""),
+    ],
+)
+def test_invalid_load_test_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["load_test"][key] = value
+    with pytest.raises(ConfigError, match=f"load_test.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_privacy_values_load(tmp_path: Path) -> None:
+    cfg = load_config(_write(tmp_path, _base())).privacy
+    assert cfg.demo_seconds == 120
+    assert cfg.plate_class == "license_plate"
+    assert cfg.blur_kernel == 31
+    assert cfg.box_expand == 1.25
+    assert cfg.charts_dir == Path("outputs/phase5/charts")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("demo_seconds", 0),
+        ("face_confidence", 0),
+        ("face_confidence", 1),
+        ("plate_confidence", 1.5),
+        ("plate_max_area_fraction", 0),
+        ("plate_max_area_fraction", 1.5),
+        ("box_expand", 0.5),
+        ("blur_kernel", 30),
+        ("blur_kernel", 1),
+        ("face_weights", ""),
+        ("plate_weights", ""),
+        ("output_video", ""),
+        ("healthy_drop_ratio", 0),
+        ("healthy_drop_ratio", 1.5),
+        ("feeds_for_cost", 0),
+    ],
+)
+def test_invalid_privacy_values_are_rejected(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    data = _base()
+    data["privacy"][key] = value
+    with pytest.raises(ConfigError, match=f"privacy.{key}"):
+        load_config(_write(tmp_path, data))
+
+
+def test_load_test_max_workers_cannot_be_below_start_workers(tmp_path: Path) -> None:
+    data = _base()
+    data["load_test"]["start_workers"] = 2
+    data["load_test"]["max_workers"] = 1
+    with pytest.raises(ConfigError, match="load_test.max_workers"):
+        load_config(_write(tmp_path, data))
+
+
+def test_tensorrt_batch_sizes_cannot_exceed_max_batch(tmp_path: Path) -> None:
+    data = _base()
+    data["tensorrt"]["batch_sizes"] = [1, 16]
+    with pytest.raises(ConfigError, match="tensorrt.batch_sizes"):
+        load_config(_write(tmp_path, data))
+
+
 def test_missing_config_file_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         load_config(tmp_path / "absent.yaml")
@@ -825,3 +1108,32 @@ def test_repo_config_loads() -> None:
     assert config.soak.compare_window_seconds == 600
     assert config.soak.report_path == Path("outputs/phase4/soak_report.md")
     assert config.soak.samples_path == Path("outputs/phase4/soak_samples.jsonl")
+    assert config.profile.seconds == 60
+    assert config.profile.warmup_frames == 10
+    assert config.profile.stream == "traffic:profile"
+    assert config.profile.db_path == Path("outputs/phase5/profile_events.db")
+    assert config.profile.report_path == Path("outputs/phase5/profile_report.md")
+    assert config.tensorrt.spend_cap_usd == 0
+    assert config.tensorrt.host == "colab_free"
+    assert config.tensorrt.max_batch == 8
+    assert config.tensorrt.batch_sizes == (1, 2, 4, 8)
+    assert config.tensorrt.engine == Path("models/yolo26n_local_fp16.engine")
+    assert config.backends.spend_cap_usd == 0
+    assert config.backends.host == "colab_free"
+    assert config.backends.pack_dir == Path("outputs/phase5/backends_pack")
+    assert config.load_test.spend_cap_usd == 0
+    assert config.load_test.host == "colab_free"
+    assert config.load_test.feed_counts == (10, 25, 50, 100)
+    assert config.load_test.partial_batch == "pad"
+    assert config.load_test.report_path == Path("outputs/phase5/load_test_report.md")
+    assert config.load_test.pack_dir == Path("outputs/phase5/load_test_pack")
+    assert config.privacy.demo_seconds == 120
+    assert config.privacy.face_weights == Path("models/face_detection_yunet_2026may.onnx")
+    assert config.privacy.plate_weights == Path("models/license_plate_detector.pt")
+    assert config.privacy.plate_confidence == 0.10
+    assert config.privacy.plate_max_area_fraction == 0.03
+    assert config.privacy.output_video == Path("outputs/phase5/demo_2min.mp4")
+    assert config.privacy.feeds_for_cost == 100
+    assert config.event_storage.backend == "sqlite"
+    assert config.detection.weights == Path("models/yolo26n_local_openvino_model")
+    assert config.detection.device == "cpu"

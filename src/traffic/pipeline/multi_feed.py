@@ -22,7 +22,7 @@ from traffic.analytics.wrong_way import (
     WrongWayObservation,
 )
 from traffic.config import FeedsConfig, PipelineConfig
-from traffic.detection.detector import Detector
+from traffic.detection.detector import Detection, Detector
 from traffic.detection.filters import apply_live_filters
 from traffic.events.bus import EventBus
 from traffic.events.models import EventType, TrafficEvent
@@ -231,6 +231,29 @@ def _build_feed(
     processed_fps: float,
     run_id: str,
 ) -> _Feed:
+    return build_feed(
+        config,
+        camera_id,
+        width,
+        height,
+        processed_fps,
+        run_id,
+        queue_size=config.feeds.queue_size,
+        output_dir=config.feeds.output_dir,
+    )
+
+
+def build_feed(
+    config: PipelineConfig,
+    camera_id: str,
+    width: int,
+    height: int,
+    processed_fps: float,
+    run_id: str,
+    *,
+    queue_size: int,
+    output_dir: Path,
+) -> _Feed:
     homography = Homography.from_normalized(
         config.calibration.image_points,
         config.calibration.world_points_m,
@@ -239,10 +262,10 @@ def _build_feed(
     )
     line_start = to_pixels(config.counting.line.start, width, height)
     line_end = to_pixels(config.counting.line.end, width, height)
-    jsonl_path = config.feeds.output_dir / run_id / f"{camera_id}.jsonl"
+    jsonl_path = output_dir / run_id / f"{camera_id}.jsonl"
     return _Feed(
         camera_id=camera_id,
-        queue=FrameQueue(config.feeds.queue_size),
+        queue=FrameQueue(queue_size),
         tracker=VehicleTracker(config.tracking, processed_fps),
         counter=LineCounter(
             line_start,
@@ -335,34 +358,19 @@ def _consume(
         _process_frame(config, detector, feed, item, homography, two_way, publisher)
 
 
-def _next_frame(
-    feeds: list[_Feed], start: int
-) -> tuple[QueuedFrame | None, _Feed | None]:
-    for offset in range(len(feeds)):
-        feed = feeds[(start + offset) % len(feeds)]
-        item = feed.queue.get(0)
-        if item is not None:
-            return item, feed
-    item = feeds[start % len(feeds)].queue.get(_GET_TIMEOUT_S)
-    if item is not None:
-        return item, feeds[start % len(feeds)]
-    return None, None
-
-
-def _process_frame(
+def process_frame_detections(
     config: PipelineConfig,
-    detector: Detector,
     feed: _Feed,
     item: QueuedFrame,
+    detections: list[Detection],
     homography: Homography,
     two_way: bool,
     publisher: EventPublisher,
 ) -> None:
+    """Track, count and emit events for one frame whose boxes are already known."""
     frame = item.frame
-    detections = apply_live_filters(
-        detector.detect(frame.image), frame.image, config.detection
-    )
-    tracks = feed.tracker.update(detections, frame.timestamp_s)
+    filtered = apply_live_filters(detections, frame.image, config.detection)
+    tracks = feed.tracker.update(filtered, frame.timestamp_s)
     crossings = feed.counter.update(tracks, frame.timestamp_s)
     projected: dict[int, Point] = {}
     observations: list[WrongWayObservation] = []
@@ -389,6 +397,40 @@ def _process_frame(
     _emit_overspeed(config, feed, publisher, frame, speeds)
     feed.processed += 1
     feed.lags.append(time.perf_counter() - item.enqueued_at)
+
+
+def _next_frame(
+    feeds: list[_Feed], start: int
+) -> tuple[QueuedFrame | None, _Feed | None]:
+    for offset in range(len(feeds)):
+        feed = feeds[(start + offset) % len(feeds)]
+        item = feed.queue.get(0)
+        if item is not None:
+            return item, feed
+    item = feeds[start % len(feeds)].queue.get(_GET_TIMEOUT_S)
+    if item is not None:
+        return item, feeds[start % len(feeds)]
+    return None, None
+
+
+def _process_frame(
+    config: PipelineConfig,
+    detector: Detector,
+    feed: _Feed,
+    item: QueuedFrame,
+    homography: Homography,
+    two_way: bool,
+    publisher: EventPublisher,
+) -> None:
+    process_frame_detections(
+        config,
+        feed,
+        item,
+        detector.detect(item.frame.image),
+        homography,
+        two_way,
+        publisher,
+    )
 
 
 def _emit_crossings(

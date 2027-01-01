@@ -136,16 +136,21 @@ events:
   topdown_image: outputs/phase2/topdown_tracks.png
   max_seconds: 60
 event_bus:
-  backend: redis  # memory | redis
+  backend: redis  # memory | redis | kafka
   # The REDIS_URL environment variable overrides this. Keep passwords out of this file.
   # 127.0.0.1 skips the ~2 s IPv6 attempt that "localhost" makes on Windows.
   redis_url: redis://127.0.0.1:6379/0
+  # Used only when backend is kafka. KAFKA_BOOTSTRAP overrides this.
+  kafka_bootstrap: 127.0.0.1:9092
   stream: traffic:events
   max_length: 10000
   # After a failed publish, skip the bus for this long before trying again.
   publish_retry_seconds: 10
 event_storage:
+  backend: sqlite  # sqlite | timescale
   db_path: data/events.db
+  # Used only when backend is timescale. TIMESCALE_URL overrides this.
+  timescale_url: postgresql://traffic@127.0.0.1:5432/traffic
   group: storage
   # Keep this name fixed: unfinished events belong to it after a crash.
   consumer: storage-1
@@ -187,3 +192,91 @@ soak:
   max_rss_rise_percent: 10
   report_path: outputs/phase4/soak_report.md
   samples_path: outputs/phase4/soak_samples.jsonl
+profile:
+  seconds: 60
+  warmup_frames: 10
+  # Isolated from the demo stream and SQLite file.
+  stream: traffic:profile
+  group: profile-storage
+  consumer: profile-storage-1
+  db_path: outputs/phase5/profile_events.db
+  jsonl_path: outputs/phase5/events.jsonl
+  evidence_dir: outputs/phase5/evidence
+  output_video: outputs/phase5/profiled.mp4
+  report_path: outputs/phase5/profile_report.md
+tensorrt:
+  # Free Colab only. Do not rent a paid GPU for 5.2.
+  spend_cap_usd: 0
+  host: colab_free
+  weights: models/yolo26n_local.pt
+  engine: models/yolo26n_local_fp16.engine
+  imgsz: 640
+  max_batch: 8
+  batch_sizes: [1, 2, 4, 8]
+  warmup: 10
+  frames: 200
+  partial_batch: run
+  report_path: outputs/phase5/tensorrt_report.md
+  eval_report_json: outputs/phase5/tensorrt_eval.json
+  eval_report_md: outputs/phase5/tensorrt_eval.md
+  phase3_map50: 0.3423
+  pack_dir: outputs/phase5/colab_pack
+backends:
+  # Free Colab only. Do not install Kafka or TimescaleDB on this PC.
+  spend_cap_usd: 0
+  host: colab_free
+  pack_dir: outputs/phase5/backends_pack
+  report_path: outputs/phase5/backends_report.md
+load_test:
+  # Free Colab GPU only. Do not rent a paid GPU for 5.4.
+  spend_cap_usd: 0
+  host: colab_free
+  feed_counts: [10, 25, 50, 100]
+  queue_size: 2
+  run_seconds: 30
+  sample_seconds: 1.0
+  camera_prefix: cam
+  max_batch: 8
+  # Pad every TensorRT call to max_batch so the engine sees one stable shape.
+  partial_batch: pad
+  weights: models/yolo26n_local.pt
+  engine: models/yolo26n_local_fp16.engine
+  imgsz: 640
+  start_workers: 1
+  max_workers: 2
+  gpu_idle_percent: 70
+  max_p95_lag_s: 2.0
+  max_drop_ratio: 0.5
+  min_fps_ratio: 0.5
+  output_dir: outputs/phase5/load_test
+  report_path: outputs/phase5/load_test_report.md
+  pack_dir: outputs/phase5/load_test_pack
+privacy:
+  # Publish path only. The live 60 s demo does not load these models.
+  demo_seconds: 120
+  face_weights: models/face_detection_yunet_2026may.onnx
+  plate_weights: models/license_plate_detector.pt
+  plate_class: license_plate
+  face_confidence: 0.6
+  face_nms: 0.3
+  face_top_k: 5000
+  plate_confidence: 0.10
+  # Drop plate boxes that cover too much of the frame. A false full-frame hit
+  # would otherwise blur the whole published clip.
+  plate_max_area_fraction: 0.03
+  imgsz: 640
+  device: cpu
+  box_expand: 1.25
+  blur_kernel: 31
+  annotated_video: outputs/phase5/demo_2min_raw.mp4
+  jsonl_path: outputs/phase5/demo_events.jsonl
+  evidence_dir: outputs/phase5/demo_evidence
+  topdown_image: outputs/phase5/demo_topdown.png
+  output_video: outputs/phase5/demo_2min.mp4
+  report_path: outputs/phase5/demo_blur_report.md
+  charts_dir: outputs/phase5/charts
+  profile_report: outputs/phase5/profile_report.md
+  tensorrt_report: outputs/phase5/phase5_tensorrt/tensorrt_report.md
+  load_test_report: outputs/phase5/load_test_report.md
+  healthy_drop_ratio: 0.5
+  feeds_for_cost: 100

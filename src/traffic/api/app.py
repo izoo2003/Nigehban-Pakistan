@@ -1,4 +1,4 @@
-"""Read-only FastAPI app over the SQLite event store, plus a live dashboard."""
+"""Read-only FastAPI app over the event store, plus a live dashboard."""
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
@@ -24,25 +24,25 @@ from traffic.config import PipelineConfig
 from traffic.events.bus import EventBus
 from traffic.events.bus_factory import create_event_bus
 from traffic.events.models import EventType, TrafficEvent
-from traffic.events.store import SqliteEventStore
+from traffic.events.store_factory import create_event_store
+from traffic.events.store_protocol import EventStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def create_app(config: PipelineConfig, bus: EventBus | None = None) -> FastAPI:
     """Build the API. The database must already exist; this process never writes."""
-    db_path = Path(config.event_storage.db_path)
-    if not db_path.is_file():
+    storage = config.event_storage
+    if storage.backend == "sqlite" and not Path(storage.db_path).is_file():
         raise FileNotFoundError(
-            f"Event database not found: {db_path}. "
+            f"Event database not found: {storage.db_path}. "
             "Run python scripts/store_events.py first."
         )
-    with SqliteEventStore(db_path, readonly=True):
+    with create_event_store(storage, readonly=True):
         pass
 
     api = config.api
     configured_camera = config.video.camera_id
-    storage = config.event_storage
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -80,14 +80,14 @@ def create_app(config: PipelineConfig, bus: EventBus | None = None) -> FastAPI:
     app = FastAPI(title="Traffic event API", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    def open_store() -> Iterator[SqliteEventStore]:
-        store = SqliteEventStore(db_path, readonly=True)
+    def open_store() -> Iterator[EventStore]:
+        store = create_event_store(storage, readonly=True)
         try:
             yield store
         finally:
             store.close()
 
-    Store = Annotated[SqliteEventStore, Depends(open_store)]
+    Store = Annotated[EventStore, Depends(open_store)]
 
     @app.get("/")
     def dashboard() -> FileResponse:

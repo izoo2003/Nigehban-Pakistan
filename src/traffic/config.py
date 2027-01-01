@@ -164,6 +164,7 @@ class EventBusConfig:
 
     backend: str
     redis_url: str
+    kafka_bootstrap: str
     stream: str
     max_length: int
     publish_retry_seconds: float
@@ -173,7 +174,9 @@ class EventBusConfig:
 class EventStorageConfig:
     """Where the storage consumer saves events, and how it reads them from the bus."""
 
+    backend: str
     db_path: Path
+    timescale_url: str
     group: str
     consumer: str
     batch_size: int
@@ -229,6 +232,111 @@ class SoakConfig:
 
 
 @dataclass(frozen=True)
+class ProfileConfig:
+    """Stage timing for one isolated pipeline profile run."""
+
+    seconds: float
+    warmup_frames: int
+    stream: str
+    group: str
+    consumer: str
+    db_path: Path
+    jsonl_path: Path
+    evidence_dir: Path
+    output_video: Path
+    report_path: Path
+
+
+@dataclass(frozen=True)
+class TensorRTConfig:
+    """Phase 5.2 GPU export and benchmark settings. Local demo stays on CPU."""
+
+    spend_cap_usd: float
+    host: str
+    weights: Path
+    engine: Path
+    imgsz: int
+    max_batch: int
+    batch_sizes: tuple[int, ...]
+    warmup: int
+    frames: int
+    partial_batch: str
+    report_path: Path
+    eval_report_json: Path
+    eval_report_md: Path
+    phase3_map50: float
+    pack_dir: Path
+
+
+@dataclass(frozen=True)
+class BackendsConfig:
+    """Phase 5.3 Kafka and TimescaleDB check. Local demo stays on Redis and SQLite."""
+
+    spend_cap_usd: float
+    host: str
+    pack_dir: Path
+    report_path: Path
+
+
+@dataclass(frozen=True)
+class LoadTestConfig:
+    """Phase 5.4 GPU load test. Local demo stays on OpenVINO CPU."""
+
+    spend_cap_usd: float
+    host: str
+    feed_counts: tuple[int, ...]
+    queue_size: int
+    run_seconds: float
+    sample_seconds: float
+    camera_prefix: str
+    max_batch: int
+    partial_batch: str
+    weights: Path
+    engine: Path
+    imgsz: int
+    start_workers: int
+    max_workers: int
+    gpu_idle_percent: float
+    max_p95_lag_s: float
+    max_drop_ratio: float
+    min_fps_ratio: float
+    output_dir: Path
+    report_path: Path
+    pack_dir: Path
+
+
+@dataclass(frozen=True)
+class PrivacyConfig:
+    """Publish-time face and plate blur for the Phase 5.5 demo clip."""
+
+    demo_seconds: float
+    face_weights: Path
+    plate_weights: Path
+    plate_class: str
+    face_confidence: float
+    face_nms: float
+    face_top_k: int
+    plate_confidence: float
+    plate_max_area_fraction: float
+    imgsz: int
+    device: str
+    box_expand: float
+    blur_kernel: int
+    annotated_video: Path
+    jsonl_path: Path
+    evidence_dir: Path
+    topdown_image: Path
+    output_video: Path
+    report_path: Path
+    charts_dir: Path
+    profile_report: Path
+    tensorrt_report: Path
+    load_test_report: Path
+    healthy_drop_ratio: float
+    feeds_for_cost: int
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     video: VideoConfig
     detection: DetectionConfig
@@ -243,6 +351,11 @@ class PipelineConfig:
     api: ApiConfig
     feeds: FeedsConfig
     soak: SoakConfig
+    profile: ProfileConfig
+    tensorrt: TensorRTConfig
+    backends: BackendsConfig
+    load_test: LoadTestConfig
+    privacy: PrivacyConfig
     debug: DebugConfig
     benchmark: BenchmarkConfig
 
@@ -267,6 +380,18 @@ def load_config(path: str | Path) -> PipelineConfig:
             "api.dashboard_group must differ from event_storage.group, "
             f"got {api.dashboard_group!r}"
         )
+    event_bus = _parse_event_bus(_section(raw, "event_bus"))
+    profile = _parse_profile(_section(raw, "profile"))
+    if profile.stream == event_bus.stream:
+        raise ConfigError(
+            "profile.stream must differ from event_bus.stream, "
+            f"got {profile.stream!r}"
+        )
+    if profile.db_path == storage.db_path:
+        raise ConfigError(
+            "profile.db_path must differ from event_storage.db_path, "
+            f"got {profile.db_path}"
+        )
     return PipelineConfig(
         video=_parse_video(_section(raw, "video")),
         detection=detection,
@@ -276,11 +401,16 @@ def load_config(path: str | Path) -> PipelineConfig:
         speed=_parse_speed(_section(raw, "speed")),
         wrong_way=_parse_wrong_way(_section(raw, "wrong_way")),
         events=_parse_events(_section(raw, "events")),
-        event_bus=_parse_event_bus(_section(raw, "event_bus")),
+        event_bus=event_bus,
         event_storage=storage,
         api=api,
         feeds=_parse_feeds(_section(raw, "feeds")),
         soak=_parse_soak(_section(raw, "soak")),
+        profile=profile,
+        tensorrt=_parse_tensorrt(_section(raw, "tensorrt")),
+        backends=_parse_backends(_section(raw, "backends")),
+        load_test=_parse_load_test(_section(raw, "load_test")),
+        privacy=_parse_privacy(_section(raw, "privacy")),
         debug=_parse_debug(_section(raw, "debug")),
         benchmark=_parse_benchmark(_section(raw, "benchmark")),
     )
@@ -639,9 +769,10 @@ def _parse_events(events: dict[str, Any]) -> EventsConfig:
 def _parse_event_bus(event_bus: dict[str, Any]) -> EventBusConfig:
     name = "event_bus"
     backend = event_bus.get("backend", "memory")
-    if backend not in {"memory", "redis"}:
+    if backend not in {"memory", "redis", "kafka"}:
         raise ConfigError(
-            f"event_bus.backend must be 'memory' or 'redis', got {backend!r}"
+            "event_bus.backend must be 'memory', 'redis' or 'kafka', "
+            f"got {backend!r}"
         )
     redis_url = _non_empty_str(
         event_bus, name, "redis_url", "redis://127.0.0.1:6379/0"
@@ -649,9 +780,13 @@ def _parse_event_bus(event_bus: dict[str, Any]) -> EventBusConfig:
     if not redis_url.startswith(("redis://", "rediss://")):
         # The value is left out of the message because a URL can hold a password.
         raise ConfigError("event_bus.redis_url must start with redis:// or rediss://")
+    kafka_bootstrap = _non_empty_str(
+        event_bus, name, "kafka_bootstrap", "127.0.0.1:9092"
+    )
     return EventBusConfig(
         backend=str(backend),
         redis_url=redis_url,
+        kafka_bootstrap=kafka_bootstrap,
         stream=_non_empty_str(event_bus, name, "stream", "traffic:events"),
         max_length=_positive_int(event_bus, name, "max_length", default=10000),
         publish_retry_seconds=_positive_float(
@@ -662,8 +797,25 @@ def _parse_event_bus(event_bus: dict[str, Any]) -> EventBusConfig:
 
 def _parse_event_storage(storage: dict[str, Any]) -> EventStorageConfig:
     name = "event_storage"
+    backend = storage.get("backend", "sqlite")
+    if backend not in {"sqlite", "timescale"}:
+        raise ConfigError(
+            f"event_storage.backend must be 'sqlite' or 'timescale', got {backend!r}"
+        )
+    timescale_url = _non_empty_str(
+        storage,
+        name,
+        "timescale_url",
+        "postgresql://traffic@127.0.0.1:5432/traffic",
+    )
+    if not timescale_url.startswith(("postgresql://", "postgres://")):
+        raise ConfigError(
+            "event_storage.timescale_url must start with postgresql:// or postgres://"
+        )
     return EventStorageConfig(
+        backend=str(backend),
         db_path=_required_path(storage, name, "db_path"),
+        timescale_url=timescale_url,
         group=_non_empty_str(storage, name, "group", "storage"),
         consumer=_non_empty_str(storage, name, "consumer", "storage-1"),
         batch_size=_positive_int(storage, name, "batch_size", default=100),
@@ -746,6 +898,238 @@ def _parse_feeds(feeds: dict[str, Any]) -> FeedsConfig:
         min_fps_ratio=min_fps_ratio,
         output_dir=_required_path(feeds, name, "output_dir"),
         report_path=_required_path(feeds, name, "report_path"),
+    )
+
+
+def _parse_profile(profile: dict[str, Any]) -> ProfileConfig:
+    name = "profile"
+    warmup_frames = profile.get("warmup_frames", 10)
+    if (
+        not isinstance(warmup_frames, int)
+        or isinstance(warmup_frames, bool)
+        or warmup_frames < 0
+    ):
+        raise ConfigError(
+            f"{name}.warmup_frames must be an integer >= 0, got {warmup_frames!r}"
+        )
+    return ProfileConfig(
+        seconds=_positive_float(profile, name, "seconds", 60.0),
+        warmup_frames=warmup_frames,
+        stream=_non_empty_str(profile, name, "stream", "traffic:profile"),
+        group=_non_empty_str(profile, name, "group", "profile-storage"),
+        consumer=_non_empty_str(profile, name, "consumer", "profile-storage-1"),
+        db_path=_required_path(profile, name, "db_path"),
+        jsonl_path=_required_path(profile, name, "jsonl_path"),
+        evidence_dir=_required_path(profile, name, "evidence_dir"),
+        output_video=_required_path(profile, name, "output_video"),
+        report_path=_required_path(profile, name, "report_path"),
+    )
+
+
+def _parse_tensorrt(tensorrt: dict[str, Any]) -> TensorRTConfig:
+    name = "tensorrt"
+    spend_cap_usd = tensorrt.get("spend_cap_usd", 0)
+    if not _is_number(spend_cap_usd) or float(spend_cap_usd) < 0:
+        raise ConfigError(
+            f"{name}.spend_cap_usd must be a number >= 0, got {spend_cap_usd!r}"
+        )
+    host = _non_empty_str(tensorrt, name, "host", "colab_free")
+    if host != "colab_free":
+        raise ConfigError(
+            f"{name}.host must be 'colab_free' while the spending cap is the "
+            f"free Colab GPU, got {host!r}"
+        )
+    if float(spend_cap_usd) != 0:
+        raise ConfigError(
+            f"{name}.spend_cap_usd must be 0 for free Colab, got {spend_cap_usd!r}"
+        )
+    max_batch = _positive_int(tensorrt, name, "max_batch", default=8)
+    batch_sizes = tensorrt.get("batch_sizes", [1, 2, 4, 8])
+    if (
+        not isinstance(batch_sizes, list)
+        or not batch_sizes
+        or not all(_is_positive_int(size) for size in batch_sizes)
+    ):
+        raise ConfigError(f"{name}.batch_sizes must be a list of integers >= 1")
+    sizes = tuple(int(size) for size in batch_sizes)
+    if max(sizes) > max_batch:
+        raise ConfigError(
+            f"{name}.batch_sizes cannot exceed {name}.max_batch {max_batch}"
+        )
+    partial_batch = _non_empty_str(tensorrt, name, "partial_batch", "run")
+    if partial_batch not in {"run", "pad", "hold"}:
+        raise ConfigError(
+            f"{name}.partial_batch must be 'run', 'pad' or 'hold', "
+            f"got {partial_batch!r}"
+        )
+    phase3_map50 = tensorrt.get("phase3_map50", 0.3423)
+    if not _is_number(phase3_map50) or not 0 <= float(phase3_map50) <= 1:
+        raise ConfigError(
+            f"{name}.phase3_map50 must be from 0 to 1, got {phase3_map50!r}"
+        )
+    warmup = tensorrt.get("warmup", 10)
+    if not isinstance(warmup, int) or isinstance(warmup, bool) or warmup < 0:
+        raise ConfigError(f"{name}.warmup must be an integer >= 0, got {warmup!r}")
+    return TensorRTConfig(
+        spend_cap_usd=float(spend_cap_usd),
+        host=host,
+        weights=_required_path(tensorrt, name, "weights"),
+        engine=_required_path(tensorrt, name, "engine"),
+        imgsz=_positive_int(tensorrt, name, "imgsz", default=640),
+        max_batch=max_batch,
+        batch_sizes=sizes,
+        warmup=warmup,
+        frames=_positive_int(tensorrt, name, "frames", default=200),
+        partial_batch=partial_batch,
+        report_path=_required_path(tensorrt, name, "report_path"),
+        eval_report_json=_required_path(tensorrt, name, "eval_report_json"),
+        eval_report_md=_required_path(tensorrt, name, "eval_report_md"),
+        phase3_map50=float(phase3_map50),
+        pack_dir=_required_path(tensorrt, name, "pack_dir"),
+    )
+
+
+def _parse_backends(backends: dict[str, Any]) -> BackendsConfig:
+    name = "backends"
+    spend_cap_usd = backends.get("spend_cap_usd", 0)
+    if not _is_number(spend_cap_usd) or float(spend_cap_usd) < 0:
+        raise ConfigError(
+            f"{name}.spend_cap_usd must be a number >= 0, got {spend_cap_usd!r}"
+        )
+    host = _non_empty_str(backends, name, "host", "colab_free")
+    if host != "colab_free":
+        raise ConfigError(f"{name}.host must be 'colab_free', got {host!r}")
+    return BackendsConfig(
+        spend_cap_usd=float(spend_cap_usd),
+        host=host,
+        pack_dir=_required_path(backends, name, "pack_dir"),
+        report_path=_required_path(backends, name, "report_path"),
+    )
+
+
+def _parse_load_test(load_test: dict[str, Any]) -> LoadTestConfig:
+    name = "load_test"
+    spend_cap_usd = load_test.get("spend_cap_usd", 0)
+    if not _is_number(spend_cap_usd) or float(spend_cap_usd) != 0:
+        raise ConfigError(
+            f"{name}.spend_cap_usd must be 0, got {spend_cap_usd!r}"
+        )
+    host = _non_empty_str(load_test, name, "host", "colab_free")
+    if host != "colab_free":
+        raise ConfigError(f"{name}.host must be 'colab_free', got {host!r}")
+    feed_counts = load_test.get("feed_counts", [10, 25, 50, 100])
+    if (
+        not isinstance(feed_counts, list)
+        or not feed_counts
+        or not all(_is_positive_int(count) for count in feed_counts)
+    ):
+        raise ConfigError(
+            f"{name}.feed_counts must be a list of integers >= 1, got {feed_counts!r}"
+        )
+    counts = tuple(int(count) for count in feed_counts)
+    if list(counts) != sorted(counts) or len(set(counts)) != len(counts):
+        raise ConfigError(
+            f"{name}.feed_counts must be unique and increasing, got {feed_counts!r}"
+        )
+    camera_prefix = _non_empty_str(load_test, name, "camera_prefix", "cam")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", camera_prefix):
+        raise ConfigError(
+            "load_test.camera_prefix may use only letters, digits, - and _, "
+            f"got {camera_prefix!r}"
+        )
+    partial_batch = _non_empty_str(load_test, name, "partial_batch", "run")
+    if partial_batch not in {"run", "pad", "hold"}:
+        raise ConfigError(
+            f"{name}.partial_batch must be 'run', 'pad' or 'hold', "
+            f"got {partial_batch!r}"
+        )
+    start_workers = _positive_int(load_test, name, "start_workers", default=1)
+    max_workers = _positive_int(load_test, name, "max_workers", default=2)
+    if max_workers < start_workers:
+        raise ConfigError(
+            f"{name}.max_workers must be >= {name}.start_workers, "
+            f"got {max_workers} < {start_workers}"
+        )
+    gpu_idle_percent = _positive_float(load_test, name, "gpu_idle_percent", 70.0)
+    if gpu_idle_percent > 100:
+        raise ConfigError(
+            f"{name}.gpu_idle_percent must be <= 100, got {gpu_idle_percent!r}"
+        )
+    max_drop_ratio = _unit_interval(load_test, name, "max_drop_ratio", 0.5)
+    min_fps_ratio = _positive_float(load_test, name, "min_fps_ratio", 0.5)
+    if min_fps_ratio > 1:
+        raise ConfigError(f"{name}.min_fps_ratio must be <= 1, got {min_fps_ratio!r}")
+    return LoadTestConfig(
+        spend_cap_usd=float(spend_cap_usd),
+        host=host,
+        feed_counts=counts,
+        queue_size=_positive_int(load_test, name, "queue_size", default=2),
+        run_seconds=_positive_float(load_test, name, "run_seconds", 30.0),
+        sample_seconds=_positive_float(load_test, name, "sample_seconds", 1.0),
+        camera_prefix=camera_prefix,
+        max_batch=_positive_int(load_test, name, "max_batch", default=8),
+        partial_batch=partial_batch,
+        weights=_required_path(load_test, name, "weights"),
+        engine=_required_path(load_test, name, "engine"),
+        imgsz=_positive_int(load_test, name, "imgsz", default=640),
+        start_workers=start_workers,
+        max_workers=max_workers,
+        gpu_idle_percent=gpu_idle_percent,
+        max_p95_lag_s=_positive_float(load_test, name, "max_p95_lag_s", 2.0),
+        max_drop_ratio=max_drop_ratio,
+        min_fps_ratio=min_fps_ratio,
+        output_dir=_required_path(load_test, name, "output_dir"),
+        report_path=_required_path(load_test, name, "report_path"),
+        pack_dir=_required_path(load_test, name, "pack_dir"),
+    )
+
+
+def _parse_privacy(privacy: dict[str, Any]) -> PrivacyConfig:
+    name = "privacy"
+    face_confidence = _fraction(privacy, name, "face_confidence", 0.6)
+    face_nms = _fraction(privacy, name, "face_nms", 0.3)
+    plate_confidence = _fraction(privacy, name, "plate_confidence", 0.25)
+    box_expand = _positive_float(privacy, name, "box_expand", 1.2)
+    if box_expand < 1:
+        raise ConfigError(f"{name}.box_expand must be >= 1, got {box_expand!r}")
+    blur_kernel = _positive_int(privacy, name, "blur_kernel", default=31)
+    if blur_kernel < 3 or blur_kernel % 2 == 0:
+        raise ConfigError(
+            f"{name}.blur_kernel must be an odd integer >= 3, got {blur_kernel!r}"
+        )
+    healthy_drop_ratio = _unit_interval(privacy, name, "healthy_drop_ratio", 0.5)
+    if healthy_drop_ratio <= 0:
+        raise ConfigError(
+            f"{name}.healthy_drop_ratio must be > 0, got {healthy_drop_ratio!r}"
+        )
+    return PrivacyConfig(
+        demo_seconds=_positive_float(privacy, name, "demo_seconds", 120.0),
+        face_weights=_required_path(privacy, name, "face_weights"),
+        plate_weights=_required_path(privacy, name, "plate_weights"),
+        plate_class=_non_empty_str(privacy, name, "plate_class", "license_plate"),
+        face_confidence=face_confidence,
+        face_nms=face_nms,
+        face_top_k=_positive_int(privacy, name, "face_top_k", default=5000),
+        plate_confidence=plate_confidence,
+        plate_max_area_fraction=_fraction(
+            privacy, name, "plate_max_area_fraction", 0.03
+        ),
+        imgsz=_positive_int(privacy, name, "imgsz", default=640),
+        device=_non_empty_str(privacy, name, "device", "cpu"),
+        box_expand=box_expand,
+        blur_kernel=blur_kernel,
+        annotated_video=_required_path(privacy, name, "annotated_video"),
+        jsonl_path=_required_path(privacy, name, "jsonl_path"),
+        evidence_dir=_required_path(privacy, name, "evidence_dir"),
+        topdown_image=_required_path(privacy, name, "topdown_image"),
+        output_video=_required_path(privacy, name, "output_video"),
+        report_path=_required_path(privacy, name, "report_path"),
+        charts_dir=_required_path(privacy, name, "charts_dir"),
+        profile_report=_required_path(privacy, name, "profile_report"),
+        tensorrt_report=_required_path(privacy, name, "tensorrt_report"),
+        load_test_report=_required_path(privacy, name, "load_test_report"),
+        healthy_drop_ratio=healthy_drop_ratio,
+        feeds_for_cost=_positive_int(privacy, name, "feeds_for_cost", default=100),
     )
 
 

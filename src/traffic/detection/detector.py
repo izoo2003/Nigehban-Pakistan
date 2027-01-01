@@ -37,7 +37,7 @@ def resolve_class_ids(model_names: Mapping[int, str], wanted: Sequence[str]) -> 
 
 
 class Detector:
-    """Loads a YOLO model once and runs it on single BGR frames."""
+    """Loads a YOLO model once and runs it on BGR frames, one at a time or in a batch."""
 
     def __init__(
         self,
@@ -76,16 +76,33 @@ class Detector:
         return tuple(predictor.preprocess([image]).shape)
 
     def detect(self, image: NDArray[np.uint8]) -> list[Detection]:
-        result = self._model.predict(
-            image,
+        return self.detect_batch([image])[0]
+
+    def detect_batch(
+        self, images: Sequence[NDArray[np.uint8]]
+    ) -> list[list[Detection]]:
+        """Run one model call on several frames and return detections per frame."""
+        if not images:
+            return []
+        results = self._model.predict(
+            list(images),
             conf=self._confidence,
             classes=self._class_ids,
             imgsz=self._imgsz,
             device=self._device,
             verbose=False,
-        )[0]
-        self._last_speed_ms = dict(result.speed)
+        )
+        if len(results) != len(images):
+            raise RuntimeError(
+                f"Detector returned {len(results)} results for {len(images)} images"
+            )
+        self._last_speed_ms = dict(results[-1].speed)
+        return [self._detections_from_result(result) for result in results]
+
+    def _detections_from_result(self, result: object) -> list[Detection]:
         boxes = result.boxes
+        if boxes is None:
+            return []
         xyxy = boxes.xyxy.cpu().numpy()
         confidences = boxes.conf.cpu().numpy()
         class_ids = boxes.cls.cpu().numpy().astype(int)

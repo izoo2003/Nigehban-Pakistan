@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from traffic.config import PipelineConfig, load_config
 from traffic.events.bus_factory import create_event_bus
 from traffic.events.consumer import EventConsumer
-from traffic.events.store import SqliteEventStore
+from traffic.events.store_factory import create_event_store
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,7 +33,7 @@ def consume(config: PipelineConfig) -> None:
     storage = config.event_storage
     bus = create_event_bus(config.event_bus)
     try:
-        with SqliteEventStore(storage.db_path) as store:
+        with create_event_store(storage) as store:
             consumer = EventConsumer(
                 bus,
                 store,
@@ -43,7 +43,12 @@ def consume(config: PipelineConfig) -> None:
                 block_ms=storage.block_ms,
                 retry_seconds=storage.retry_seconds,
             )
-            logger.info("Saving events to %s. Press Ctrl+C to stop.", storage.db_path)
+            target = (
+                storage.db_path
+                if storage.backend == "sqlite"
+                else "TimescaleDB"
+            )
+            logger.info("Saving events to %s. Press Ctrl+C to stop.", target)
             try:
                 consumer.run()
             finally:
@@ -59,13 +64,16 @@ def consume(config: PipelineConfig) -> None:
 def main() -> None:
     config = load_config(parse_args().config)
     if config.event_bus.backend == "memory":
-        sys.exit("The memory bus is private to one process; set event_bus.backend: redis")
+        sys.exit(
+            "The memory bus is private to one process; "
+            "set event_bus.backend to redis or kafka"
+        )
     try:
         consume(config)
     except KeyboardInterrupt:
         logger.info("Stopped")
     except sqlite3.Error as exc:
-        sys.exit(f"Could not save to {config.event_storage.db_path}: {exc}")
+        sys.exit(f"Could not save events: {exc}")
 
 
 if __name__ == "__main__":

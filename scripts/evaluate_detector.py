@@ -57,6 +57,11 @@ def parse_args() -> argparse.Namespace:
         choices=("eval", "baseline"),
         help="Config section to read. Defaults to eval when that block exists.",
     )
+    parser.add_argument(
+        "--device",
+        default=None,
+        help="Override the config device, for example 0 on a Colab GPU.",
+    )
     return parser.parse_args()
 
 
@@ -187,7 +192,7 @@ def main() -> None:
     report_md = args.report_md or Path(cfg["report_md"])
 
     imgsz = int(cfg.get("imgsz", 640))
-    device = str(cfg.get("device", "cpu"))
+    device = str(args.device if args.device is not None else cfg.get("device", "cpu"))
     eval_conf = float(cfg.get("eval_confidence", 0.001))
     operating_conf = float(cfg.get("operating_confidence", 0.25))
     iou_thr = float(cfg.get("iou_threshold", 0.50))

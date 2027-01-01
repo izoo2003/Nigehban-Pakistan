@@ -16,6 +16,7 @@ from traffic.config import EventBusConfig
 from traffic.events import redis_bus
 from traffic.events.bus import BusMessage, EventBus, EventBusError, UnknownGroupError
 from traffic.events.bus_factory import create_event_bus, resolve_redis_url
+from traffic.events.kafka_bus import KafkaEventBus
 from traffic.events.memory_bus import InMemoryEventBus
 from traffic.events.models import EventType, TrafficEvent
 from traffic.events.redis_bus import RedisStreamsEventBus
@@ -47,7 +48,7 @@ def _publish(bus: EventBus, count: int) -> list[str]:
     return [bus.publish(_event(number)) for number in range(1, count + 1)]
 
 
-@pytest.fixture(params=["memory", "redis"])
+@pytest.fixture(params=["memory", "redis", "kafka"])
 def make_bus(request: pytest.FixtureRequest) -> Iterator[MakeBus]:
     """Build the bus under test with a chosen max_length."""
     opened: list[EventBus] = []
@@ -56,15 +57,21 @@ def make_bus(request: pytest.FixtureRequest) -> Iterator[MakeBus]:
         bus: EventBus
         if request.param == "memory":
             bus = InMemoryEventBus(max_length)
-        else:
+        elif request.param == "redis":
             url = request.getfixturevalue("redis_url")
             stream = request.getfixturevalue("redis_stream")
             bus = RedisStreamsEventBus(url, stream, max_length)
+        else:
+            bootstrap = request.getfixturevalue("kafka_bootstrap")
+            stream = request.getfixturevalue("kafka_stream")
+            bus = KafkaEventBus(bootstrap, stream, max_length)
         opened.append(bus)
         return bus
 
     if request.param == "redis":
         request.getfixturevalue("redis_stream")
+    if request.param == "kafka":
+        request.getfixturevalue("kafka_stream")
     yield build
     for bus in opened:
         bus.close()
@@ -290,6 +297,20 @@ def test_redis_can_block_longer_than_the_socket_timeout(
 # --- No server needed: the client connects on first use ---
 
 
+def test_unreachable_kafka_raises_event_bus_error() -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    bus = KafkaEventBus(f"127.0.0.1:{port}", "unused", 10)
+    try:
+        with pytest.raises(EventBusError):
+            bus.ping()
+        with pytest.raises(EventBusError):
+            bus.publish(_event(1))
+    finally:
+        bus.close()
+
+
 def test_unreachable_redis_raises_event_bus_error() -> None:
     with socket.socket() as free:  # ask the OS for a port nobody listens on
         free.bind(("127.0.0.1", 0))
@@ -309,6 +330,7 @@ def bus_config() -> EventBusConfig:
     return EventBusConfig(
         backend="memory",
         redis_url="redis://from-yaml:6379/0",
+        kafka_bootstrap="127.0.0.1:9092",
         stream="traffic:events",
         max_length=10,
         publish_retry_seconds=10.0,
@@ -320,8 +342,11 @@ def test_factory_builds_the_configured_backend(bus_config: EventBusConfig) -> No
     redis_backend = create_event_bus(replace(bus_config, backend="redis"))
     assert isinstance(redis_backend, RedisStreamsEventBus)
     redis_backend.close()
-    with pytest.raises(ValueError, match="kafka"):
-        create_event_bus(replace(bus_config, backend="kafka"))
+    kafka_backend = create_event_bus(replace(bus_config, backend="kafka"))
+    assert isinstance(kafka_backend, KafkaEventBus)
+    kafka_backend.close()
+    with pytest.raises(ValueError, match="nats"):
+        create_event_bus(replace(bus_config, backend="nats"))
 
 
 def test_redis_url_environment_variable_wins(

@@ -4,7 +4,34 @@ Traffic analytics on a local video: detect vehicles, track stable IDs, count lin
 
 Repository: https://github.com/izoo2003/Nigehban-Pakistan
 
-This README records the Phase 1 to Phase 3 methods and the numbers measured on the development PC. Phase 4 is done: the event bus, publisher, SQLite consumer, read-only API, live dashboard, multi-feed load test, one-command demo, 1-hour soak, and the architecture diagram. Phase 5 scaling is not done yet.
+This README records the methods and the measured numbers. Phase 4 is done: the event bus, publisher, SQLite consumer, read-only API, live dashboard, multi-feed load test, one-command demo, 1-hour soak, and the architecture diagram. Phase 5 is done: CPU profile, TensorRT on a free Colab T4, Kafka and TimescaleDB checks, a GPU load test, and this write-up. The local demo stays on OpenVINO CPU.
+
+## Reproduce the small demo
+
+A stranger can start the one-camera demo with these steps on Windows.
+
+1. Install Python 3.12 and a Redis-compatible server. This project uses Memurai Developer. See **Setup** and **Redis server (Memurai)** below.
+2. From the repository root:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+3. Place the clip at `data/traffic stable.mp4`. Place the live weights at `models/yolo26n_local_openvino_model/`. Both paths are gitignored.
+4. Start Memurai if it is not already running, then:
+
+```powershell
+python scripts/start_demo.py
+```
+
+5. Open `http://127.0.0.1:8000/`. The dashboard should show Live and camera `cctv_main`. Press Ctrl+C to stop the processes that command started.
+
+2027-01-01 check: `GET /` returned 200 with the Traffic dashboard HTML. `GET /cameras` returned `cctv_main`. Live events were stored while the clip ran. After stop, port 8000 was closed.
+
+The live demo uses `events.max_seconds: 60`. It does not need a GPU, Kafka, or TimescaleDB.
 
 ## Status
 
@@ -94,7 +121,93 @@ flowchart LR
   apiProc --> dashboard[Dashboard]
 ```
 
-`scripts/run_feeds.py` is the multi-feed load test: looped readers, bounded queues, and one shared detector. `scripts/soak_demo.py` runs the same four demo processes for one hour and records RSS.
+`scripts/run_feeds.py` is the multi-feed load test: looped readers, bounded queues, and one shared detector. `scripts/soak_demo.py` runs the same four demo processes for one hour and records RSS. `scripts/profile_pipeline.py` times each pipeline stage on this PC.
+
+## Phase 5.1 profile
+
+The 2026-12-31 profile ran 60 s of `data/traffic stable.mp4` at stride 2 with the local OpenVINO model. 900 frames took 181.8 s (5.0 FPS). The first 10 frames were warmup. Mean stage time on the remaining 890 frames:
+
+| Stage | Mean ms | p50 ms | p95 ms | Share |
+| --- | ---: | ---: | ---: | ---: |
+| decode | 30.55 | 14.14 | 116.35 | 15.4% |
+| inference | 148.84 | 87.34 | 439.72 | 75.1% |
+| tracking | 2.00 | 0.98 | 3.91 | 1.0% |
+| events | 0.27 | 0.07 | 0.68 | 0.1% |
+| storage | 2.49 | 0.67 | 6.44 | 1.3% |
+| draw | 7.50 | 5.33 | 16.12 | 3.8% |
+| video_write | 6.57 | 4.90 | 13.27 | 3.3% |
+
+**Bottleneck: inference.** It is three quarters of the timed stage time. Tracking, events, and SQLite storage are each a few milliseconds. The profile published and stored 51 events on stream `traffic:profile` and `outputs/phase5/profile_events.db`. Report: `outputs/phase5/profile_report.md`.
+
+## Phase 5.2 TensorRT
+
+The 2026-12-31 run used a free Colab Tesla T4 and a spending cap of $0. The Phase 3 weights were exported to an FP16 TensorRT engine. The local demo still uses OpenVINO on this PC.
+
+Throughput on 200 timed frames after 10 warmup frames:
+
+| Model | Batch | Mean ms | p50 ms | p95 ms | Images/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `yolo26n_local.pt` | 1 | 12.01 | 11.77 | 13.13 | 83.2 |
+| TensorRT FP16 | 1 | 5.51 | 5.42 | 6.19 | 181.2 |
+| TensorRT FP16 | 2 | 7.47 | 7.30 | 8.38 | 267.5 |
+| TensorRT FP16 | 4 | 94.79 | 16.12 | 21.72 | 42.2 |
+| TensorRT FP16 | 8 | 27.17 | 26.25 | 32.07 | 294.4 |
+
+Batch 4 mean is far above its median because a few batches were much slower. Batch 8 had the highest measured throughput.
+
+Accuracy on the frozen 90-frame test set: TensorRT mAP@0.50 present **0.3424**, Phase 3 **0.3423**. Reports: `outputs/phase5/phase5_tensorrt/`.
+
+## Phase 5.3 Kafka and TimescaleDB
+
+Kafka and TimescaleDB sit behind the same `EventBus` and `EventStore` interfaces as Redis and SQLite. The local demo still uses Redis and SQLite. This PC does not host Kafka or TimescaleDB.
+
+The 5.3 check is: the shared bus and store tests pass on Kafka and TimescaleDB. The 2026-12-31 free Colab CPU re-run reported **75 passed, 22 skipped** in 48.01 s. The 22 skips are Redis tests. Report: `outputs/phase5/backends_report.md`. See `docs/colab_backends.md`.
+
+## Phase 5.4 GPU load test
+
+The 5.4 check is: p95 latency, dropped frames, and GPU use for 10, 25, 50 and 100 simulated feeds. The 2027-01-01 free Colab Tesla T4 run used one shared decode per worker and padded TensorRT batches to 8. Spending cap: $0. The local demo still uses OpenVINO on this PC. See `docs/colab_load_test.md`. Report: `outputs/phase5/load_test_report.md`.
+
+| Feeds | Workers | FPS | p95 lag s | Drops | Drop ratio | GPU mean % | GPU p95 % |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 125.87 | 0.149 | 721 | 0.160 | 22.6 | 32.6 |
+| 25 | 1 | 181.69 | 0.182 | 5775 | 0.514 | 24.5 | 31.0 |
+| 25 | 2 | 128.04 | 0.313 | 7209 | 0.652 | 17.0 | 34.9 |
+| 50 | 2 | 124.95 | 0.311 | 15398 | 0.804 | 17.2 | 30.3 |
+| 100 | 2 | 126.45 | 0.395 | 25441 | 0.870 | 15.8 | 29.0 |
+
+10 feeds stayed under the 0.5 drop-ratio limit. Later levels dropped more frames while GPU mean stayed 15.8–24.5%, so this T4 was not the bottleneck. Triton and DeepStream were not added.
+
+## Phase 5 benchmark table
+
+| Step | Hardware | Settings | Measured result |
+| --- | --- | --- | --- |
+| 5.1 profile | Windows i5-6500T, OpenVINO CPU | 60 s clip, stride 2, 10 warmup frames | 900 frames in 181.8 s (5.0 FPS). Inference 148.84 ms mean, 75.1% of timed stage time. |
+| 5.2 TensorRT | Free Colab Tesla T4 | FP16 engine, batch 8, 200 timed frames | 27.17 ms mean, 294.4 images/s. Test mAP@0.50 present 0.3424 vs Phase 3 0.3423. |
+| 5.3 backends | Free Colab CPU | Shared bus, store, and consumer tests | 75 passed, 22 skipped. Kafka and TimescaleDB ran. |
+| 5.4 load test | Free Colab Tesla T4 | 10/25/50/100 feeds, 30 s, batch 8 | 10 feeds / 1 worker: 125.87 FPS, p95 lag 0.149 s, drop ratio 0.160, GPU mean 22.6%. |
+
+## Cost per 100 feeds
+
+Phase 5 used free Colab only. The measured bill is **$0**.
+
+The 5.4 T4 kept 10 feeds under the 0.5 drop-ratio limit. 100 / 10 = 10, so 100 feeds of this kind would need **10** such T4s. That count is arithmetic from the measured table. It is not a rental quote.
+
+## Benchmark charts
+
+`python scripts/write_phase5_charts.py` reads the measured reports and writes SVG charts under `outputs/phase5/charts/`:
+
+- `profile_stage_ms.svg`
+- `tensorrt_images_per_s.svg`
+- `load_test_fps.svg`
+- `load_test_p95_lag.svg`
+- `load_test_drop_ratio.svg`
+- `load_test_gpu_mean.svg`
+
+## 2-minute demo video
+
+`python scripts/make_demo_video.py` runs the analysis path for 120 s, then blurs faces and plates. YuNet detects faces. A dedicated YOLO plate detector finds plates. Plate boxes that cover more than 3% of the frame are dropped, because a false full-frame hit would blur the whole clip. The 2027-01-01 run wrote 1800 frames, 390 face boxes, and 460 plate boxes. The published clip is `outputs/phase5/demo_2min.mp4`. Counts are in `outputs/phase5/demo_blur_report.md`. The live 60 s demo is unchanged.
+
+The planned Hugging Face YOLO26n plate weights returned HTTP 401 from this environment, so the clip uses `models/license_plate_detector.pt` (class `license_plate`) with the same Ultralytics stack. Face weights are `models/face_detection_yunet_2026may.onnx`.
 
 Phase 1 only (count, no speed or JSONL): `python scripts/count_video.py`. Full Phase 2: `python scripts/analyze_video.py`.
 
@@ -112,7 +225,7 @@ Directions:
 
 ## Hardware
 
-All numbers in this README were measured on:
+Local demo and CPU numbers in this README were measured on:
 
 - Windows
 - Intel Core i5-6500T, 2.50 GHz, 4 cores
@@ -120,7 +233,7 @@ All numbers in this README were measured on:
 - Intel HD Graphics 530
 - No NVIDIA GPU and no CUDA
 
-Inference is on the CPU. PyTorch is the CPU build. OpenVINO also runs on the CPU. The machine does not train models. Phase 3 training ran on Colab.
+Inference on this PC is on the CPU. PyTorch is the CPU build. OpenVINO also runs on the CPU. The machine does not train models. Phase 3 training, TensorRT, Kafka/Timescale checks, and the 5.4 load test ran on free Colab. Those Colab runtimes were disconnected after the reports were copied back.
 
 Video is read one frame at a time. The whole clip is not loaded into memory. The benchmark script is the exception that keeps a fixed set of already-read frames in RAM so both backends see the same images: 210 frames of `(540, 960, 3)`, 327 MB, on the 2026-12-19 run.
 
@@ -180,6 +293,8 @@ Weights and outputs are gitignored:
 - `models/yolo26n_openvino_model/` — Phase 1 OpenVINO export of the pretrained model
 - `models/yolo26n_local.pt` — fine-tuned 8-class weights copied from `outputs/phase3/yolo26n_local/weights/best.pt`
 - `models/yolo26n_local_openvino_model/` — live OpenVINO export of the fine-tuned model
+- `models/face_detection_yunet_2026may.onnx` — YuNet face detector used only for the published demo clip
+- `models/license_plate_detector.pt` — YOLO plate detector used only for the published demo clip
 - `data/` — the video
 - `outputs/` — sample frames and annotated videos
 
@@ -832,12 +947,15 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `events.jsonl_path` | `outputs/phase2/events.jsonl` |
 | `events.max_seconds` | 60 |
 | `events.output_video` | `outputs/phase2/analyzed.mp4` |
-| `event_bus.backend` | `redis` (`memory` needs no server) |
+| `event_bus.backend` | `redis` (`memory` needs no server; `kafka` is for the Colab check) |
 | `event_bus.redis_url` | `redis://127.0.0.1:6379/0` (`localhost` took about 2 s to connect on this PC, against 16 ms) |
+| `event_bus.kafka_bootstrap` | `127.0.0.1:9092` (used only when backend is `kafka`) |
 | `event_bus.stream` | `traffic:events` |
 | `event_bus.max_length` | 10000 |
 | `event_bus.publish_retry_seconds` | 10 |
+| `event_storage.backend` | `sqlite` (`timescale` is for the Colab check) |
 | `event_storage.db_path` | `data/events.db` |
+| `event_storage.timescale_url` | `postgresql://traffic@127.0.0.1:5432/traffic` (used only when backend is `timescale`) |
 | `event_storage.group` | `storage` |
 | `event_storage.consumer` | `storage-1` (keep fixed: pending events belong to this name) |
 | `event_storage.batch_size` | 100 events per transaction at most |
@@ -869,6 +987,29 @@ Paths, thresholds, and the counting line live in `configs/pipeline.yaml`.
 | `soak.max_rss_rise_mb` | 80 |
 | `soak.max_rss_rise_percent` | 10 |
 | `soak.report_path` | `outputs/phase4/soak_report.md` |
+| `profile.seconds` | 60 |
+| `profile.warmup_frames` | 10 |
+| `profile.stream` | `traffic:profile` (must differ from `event_bus.stream`) |
+| `profile.db_path` | `outputs/phase5/profile_events.db` |
+| `profile.report_path` | `outputs/phase5/profile_report.md` |
+| `tensorrt.spend_cap_usd` | 0 |
+| `tensorrt.host` | `colab_free` |
+| `tensorrt.weights` | `models/yolo26n_local.pt` |
+| `tensorrt.engine` | `models/yolo26n_local_fp16.engine` (Colab GPU only) |
+| `tensorrt.max_batch` | 8 |
+| `tensorrt.batch_sizes` | 1, 2, 4, 8 |
+| `backends.spend_cap_usd` | 0 |
+| `backends.host` | `colab_free` |
+| `backends.pack_dir` | `outputs/phase5/backends_pack` |
+| `backends.report_path` | `outputs/phase5/backends_report.md` |
+| `load_test.spend_cap_usd` | 0 |
+| `load_test.host` | `colab_free` |
+| `load_test.feed_counts` | 10, 25, 50, 100 |
+| `load_test.max_batch` | 8 |
+| `load_test.start_workers` | 1 |
+| `load_test.max_workers` | 2 |
+| `load_test.report_path` | `outputs/phase5/load_test_report.md` |
+| `load_test.pack_dir` | `outputs/phase5/load_test_pack` |
 
 Evaluation ground truth (not loaded by the main pipeline): `configs/eval_speed.yaml`, `configs/eval_wrong_way.yaml`.
 
@@ -893,6 +1034,11 @@ Change the line or lane polygons in the YAML if the camera view changes. Coordin
 - Events that the pipeline could not publish are only in the JSONL file, not in SQLite.
 - If the consumer is off while more than `event_bus.max_length` events arrive, the oldest are lost.
 - Two paced feeds already use about 91% CPU on this PC with one shared OpenVINO model. A third feed was not measured because the 2-feed run crossed `feeds.max_cpu_percent`.
+- The 2026-12-31 CPU profile ran at 5.0 FPS. Inference took 148.84 ms mean and 439.72 ms p95 on that run, so later stages have little room until inference is faster.
+- TensorRT engines are built for one GPU model. The 5.2 engine is meant for a free Colab GPU and will not replace the local OpenVINO demo on this PC.
+- On the 2026-12-31 T4 run, TensorRT batch 4 mean latency was 94.79 ms while the median was 16.12 ms. That mean is not a stable batch-4 rate.
+- The 5.4 load test cannot run on this PC. On the 2027-01-01 T4 run, 10 feeds stayed healthy. 25, 50 and 100 feeds dropped 65–87% of frames while GPU mean stayed 15.8–24.5%. The 2-worker retry at 25 feeds was slower than 1 worker.
+- The published demo blur can miss tiny, distant, or occluded faces and plates. It is a publish step, not part of counting.
 
 ## Tests
 
@@ -901,7 +1047,7 @@ python -m pytest -q
 python -m ruff check src tests scripts
 ```
 
-Homography, counting line, speed estimator, wrong-way detector, event recorder, count buckets, the read-only API, the dashboard WebSocket, looped frame reading, the drop-oldest queue, saturation limits, finished-track expiry, and soak RSS comparison are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `run_feeds.py`, `soak_demo.py`, `evaluate_*.py`) need the sample clip and weights locally.
+Homography, counting line, speed estimator, wrong-way detector, event recorder, count buckets, the read-only API, the dashboard WebSocket, looped frame reading, the drop-oldest queue, saturation limits, finished-track expiry, soak RSS comparison, profile stage timing, cross-stream batch splitting, load-test worker rules, privacy box blur, and Phase 5 report parsers are covered by unit tests that do not load YOLO or open a video file. Integration scripts (`analyze_video.py`, `run_feeds.py`, `soak_demo.py`, `profile_pipeline.py`, `evaluate_*.py`, `make_demo_video.py`) need the sample clip and weights locally. TensorRT export, benchmark, and the 5.4 load test need a Colab GPU.
 
 ## Layout
 
@@ -928,8 +1074,20 @@ scripts/serve_api.py
 scripts/run_feeds.py
 scripts/start_demo.py
 scripts/soak_demo.py
+scripts/profile_pipeline.py
+scripts/export_tensorrt.py
+scripts/benchmark_tensorrt.py
+scripts/prepare_tensorrt_pack.py
+scripts/prepare_backends_pack.py
+scripts/check_backends.py
+scripts/run_backends_check.py
+scripts/run_load_test.py
+scripts/prepare_load_test_pack.py
+scripts/write_phase5_charts.py
+scripts/make_demo_video.py
 src/traffic/ingest/
-src/traffic/pipeline/   # shared-detector multi-feed runner
+src/traffic/pipeline/   # shared-detector multi-feed runner, stage profiler, and write-up charts
+src/traffic/privacy/    # face and plate blur for published clips
 src/traffic/detection/
 src/traffic/tracking/
 src/traffic/analytics/   # line, counter, homography, speed, wrong_way, topdown, draw
@@ -943,13 +1101,21 @@ outputs/       gitignored
 
 ## Roadmap
 
+Done:
+
+- Phase 5.1: CPU stage profile. Bottleneck is inference.
+- Phase 5.2: TensorRT FP16 on a free Colab T4. See `docs/colab_tensorrt.md`.
+- Phase 5.3: Kafka and TimescaleDB passed the shared tests on a free Colab CPU. See `docs/colab_backends.md`.
+- Phase 5.4: GPU load test on a free Colab T4. See `docs/colab_load_test.md`.
+- Phase 5.5: README write-up, benchmark charts, cost per 100 feeds, and a blurred 2-minute demo clip.
+
 Not implemented yet:
 
-- Phase 5: scaling and benchmarks on rented hardware
+- None. Phase 5 is complete.
 
 ## Privacy
 
-Debug frames and videos can show faces and number plates. Blur those before publishing any image or clip. Generated outputs stay in `outputs/`, which is gitignored.
+Debug frames and videos can show faces and number plates. Blur those before publishing any image or clip. The 2-minute demo uses YuNet for faces and a dedicated plate detector, then Gaussian-blurs those boxes. Generated outputs stay in `outputs/`, which is gitignored.
 
 ## License
 

@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from traffic.events.bus import BusMessage, EventBus, EventBusError, UnknownGroupError
-from traffic.events.store import SqliteEventStore
+from traffic.events.store_protocol import EventStore
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ class EventConsumer:
     def __init__(
         self,
         bus: EventBus,
-        store: SqliteEventStore,
+        store: EventStore,
         *,
         group: str,
         consumer: str,
